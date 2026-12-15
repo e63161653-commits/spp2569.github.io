@@ -1,0 +1,3098 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ระบบบันทึกคะแนนและติดตามงานนักเรียน</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Noto Sans Thai', 'Inter', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    body {
+      font-family: 'Noto Sans Thai', 'Inter', sans-serif;
+      background-color: #faf7ff;
+      color: #1e1b4b;
+    }
+    .modal-backdrop {
+      background-color: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(2px);
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased selection:bg-purple-200 selection:text-purple-950">
+  <div id="toastContainer" class="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full px-4 sm:px-0 pointer-events-none"></div>
+
+  <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-purple-200">
+    <div class="max-w-7xl mx-auto px-3 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <div id="headerLogoBox" class="w-11 h-11 rounded-2xl bg-purple-100 border border-purple-200 flex items-center justify-center overflow-hidden shrink-0"></div>
+        <div class="min-w-0">
+          <h1 id="headerAppTitle" class="text-base sm:text-lg font-bold text-purple-950 truncate">ระบบบันทึกคะแนนและติดตามงานนักเรียน</h1>
+          <p id="headerSchoolSubtitle" class="text-xs text-purple-700 truncate">จัดการชั้นเรียน ใบงาน การส่งงาน และคะแนนรวม</p>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onclick="goBackView()"
+          class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-200 transition cursor-pointer"
+        >
+          ← ย้อนกลับ
+        </button>
+        <button
+          type="button"
+          onclick="goForwardView()"
+          class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-200 transition cursor-pointer"
+        >
+          ถัดไป →
+        </button>
+        <span id="roleBadge" class="px-3 py-1 rounded-full text-xs font-semibold bg-purple-100 text-purple-900">
+          หน้าเข้าสู่ระบบ
+        </span>
+        <button
+          type="button"
+          onclick="openRoleSwitchModal()"
+          class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-purple-700 hover:bg-purple-800 text-white transition cursor-pointer"
+        >
+          สลับโหมด / เข้าสู่ระบบ
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="appRoot" class="max-w-7xl mx-auto px-3 sm:px-6 py-5 space-y-5"></main>
+
+  <div id="modalBackdrop" class="fixed inset-0 z-40 hidden modal-backdrop items-center justify-center p-4">
+    <div id="modalCard" class="bg-white rounded-3xl border border-purple-200 shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6"></div>
+  </div>
+
+  <div id="confirmBackdrop" class="fixed inset-0 z-50 hidden modal-backdrop items-center justify-center p-4">
+    <div class="bg-white rounded-3xl border border-rose-200 shadow-2xl max-w-md w-full p-5 space-y-4">
+      <h3 id="confirmTitle" class="text-base font-bold text-rose-950">ยืนยันการทำรายการ</h3>
+      <p id="confirmMessage" class="text-sm text-slate-600"></p>
+      <div class="flex justify-end gap-2">
+        <button type="button" onclick="closeConfirmModal()" class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer">
+          ยกเลิก
+        </button>
+        <button type="button" id="confirmOkBtn" class="px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer">
+          ยืนยัน
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = 'student_grade_tracker_state_v1';
+    const AUTO_BACKUP_KEY = 'student_grade_tracker_backup_v1';
+
+    const SCORE_CATEGORIES = [
+      { key: 'midterm_collect', label: 'คะแนนเก็บกลางภาค', defaultMax: 20 },
+      { key: 'midterm_exam', label: 'สอบกลางภาค', defaultMax: 20 },
+      { key: 'final_collect', label: 'คะแนนเก็บปลายภาค', defaultMax: 20 },
+      { key: 'final_exam', label: 'สอบปลายภาค', defaultMax: 20 },
+    ];
+
+    let appState = null;
+    let currentView = 'login';
+    let activeTeacherTab = 'overview';
+    let activeStudentId = null;
+    let selectedClassFilter = 'all';
+    let activeAssignmentId = null;
+    let confirmCallback = null;
+    let viewHistory = [];
+    let forwardHistory = [];
+    let showAllSubmittedQueue = false;
+    let draftAssignmentSamplePhotos = [];
+
+    function createCurrentSnapshot() {
+      return {
+        view: currentView,
+        teacherTab: activeTeacherTab,
+        studentId: activeStudentId,
+        assignmentId: activeAssignmentId,
+      };
+    }
+
+    function isSameSnapshot(a, b) {
+      if (!a || !b) return false;
+      return (
+        a.view === b.view &&
+        a.teacherTab === b.teacherTab &&
+        a.studentId === b.studentId &&
+        a.assignmentId === b.assignmentId
+      );
+    }
+
+    function applySnapshot(snap) {
+      currentView = snap.view || 'login';
+      activeTeacherTab = snap.teacherTab || 'overview';
+      activeStudentId = snap.studentId || null;
+      if (snap.assignmentId) activeAssignmentId = snap.assignmentId;
+      closeModal();
+      renderAll(false);
+    }
+
+    function pushViewHistory() {
+      const snapshot = createCurrentSnapshot();
+      const last = viewHistory[viewHistory.length - 1];
+      if (!isSameSnapshot(last, snapshot)) {
+        viewHistory.push(snapshot);
+        if (viewHistory.length > 30) viewHistory.shift();
+        forwardHistory = [];
+      }
+    }
+
+    function goBackView() {
+      if (viewHistory.length > 0) {
+        const currentSnap = createCurrentSnapshot();
+        const prev = viewHistory.pop();
+        if (!isSameSnapshot(forwardHistory[forwardHistory.length - 1], currentSnap)) {
+          forwardHistory.push(currentSnap);
+          if (forwardHistory.length > 30) forwardHistory.shift();
+        }
+        applySnapshot(prev);
+        return;
+      }
+      if (currentView === 'student' || currentView === 'teacher') {
+        logoutToLogin();
+      } else {
+        showToast('อยู่ที่หน้าแรกแล้ว', 'info');
+      }
+    }
+
+    function goForwardView() {
+      if (forwardHistory.length > 0) {
+        const currentSnap = createCurrentSnapshot();
+        const next = forwardHistory.pop();
+        if (!isSameSnapshot(viewHistory[viewHistory.length - 1], currentSnap)) {
+          viewHistory.push(currentSnap);
+          if (viewHistory.length > 30) viewHistory.shift();
+        }
+        applySnapshot(next);
+        return;
+      }
+      showToast('ไม่มีหน้าถัดไปแล้ว', 'info');
+    }
+
+    function getDefaultState() {
+      return {
+        teacherAuth: {
+          username: 'krucen',
+          passcode: '2569',
+        },
+        schoolSettings: {
+          schoolName: 'โรงเรียนตัวอย่างวิทยา',
+          subjectName: 'วิทยาการคำนวณ',
+          termLabel: 'ภาคเรียนที่ 1/2569',
+          logoUrl: '',
+        },
+        classes: [
+          { id: 'cls-1', gradeLevel: 'ม.1', room: '1', name: 'ม.1/1' },
+          { id: 'cls-2', gradeLevel: 'ม.1', room: '2', name: 'ม.1/2' },
+        ],
+        students: [
+          {
+            id: 'stu-1',
+            classId: 'cls-1',
+            rollNumber: '01',
+            studentCode: '15651',
+            prefix: 'ด.ญ.',
+            firstName: 'ภัทสรา',
+            lastName: 'ลุงซอ',
+            fullName: 'ด.ญ. ภัทสรา ลุงซอ',
+            password: '1234',
+          },
+          {
+            id: 'stu-2',
+            classId: 'cls-1',
+            rollNumber: '02',
+            studentCode: '15652',
+            prefix: 'ด.ช.',
+            firstName: 'กิตติภพ',
+            lastName: 'ใจดี',
+            fullName: 'ด.ช. กิตติภพ ใจดี',
+            password: '1234',
+          },
+          {
+            id: 'stu-3',
+            classId: 'cls-2',
+            rollNumber: '01',
+            studentCode: '15653',
+            prefix: 'ด.ญ.',
+            firstName: 'พิมพ์ชนก',
+            lastName: 'สุขสันต์',
+            fullName: 'ด.ญ. พิมพ์ชนก สุขสันต์',
+            password: '1234',
+          },
+        ],
+        assignments: [
+          {
+            id: 'asg-1',
+            title: 'ใบงานที่ 1 อัลกอริทึมเบื้องต้น',
+            description: 'เขียนขั้นตอนการแก้ปัญหาและถ่ายรูปส่งสูงสุด 5 รูป',
+            samplePhotos: [],
+            closedClassIds: [],
+            category: 'midterm_collect',
+            scoreCategory: 'midterm_collect',
+            maxScore: 10,
+            classId: 'all',
+            allowStudentViewScore: false,
+            submissions: {},
+          },
+        ],
+        gradeColumns: [
+          {
+            id: 'col-1',
+            title: 'แบบทดสอบย่อย 1',
+            category: 'midterm_collect',
+            maxScore: 10,
+          },
+        ],
+        categoryMaxScores: {
+          midterm_collect: 20,
+          midterm_exam: 20,
+          final_collect: 20,
+          final_exam: 20,
+        },
+        directCategoryScores: {},
+        scores: {},
+        visibility: {
+          showTotalScoreToStudent: true,
+          showCategoryScoresToStudent: {
+            midterm_collect: true,
+            midterm_exam: true,
+            final_collect: true,
+            final_exam: true,
+          },
+          showGradeColumnsToStudent: {
+            'col-1': true,
+          },
+          showAssignmentsToStudent: {
+            'asg-1': true,
+          },
+        },
+      };
+    }
+
+    function saveState() {
+      try {
+        if (!appState) return;
+        const serialized = JSON.stringify(appState);
+        localStorage.setItem(STORAGE_KEY, serialized);
+        localStorage.setItem(AUTO_BACKUP_KEY, serialized);
+      } catch (err) {
+        console.error('บันทึกข้อมูลลง localStorage ไม่สำเร็จ:', err);
+      }
+    }
+
+    function loadState() {
+      const defaults = getDefaultState();
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return defaults;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return defaults;
+        return {
+          ...defaults,
+          ...parsed,
+          teacherAuth: {
+            ...defaults.teacherAuth,
+            ...(parsed.teacherAuth || {}),
+          },
+          schoolSettings: {
+            ...defaults.schoolSettings,
+            ...(parsed.schoolSettings || {}),
+          },
+          classes: Array.isArray(parsed.classes) && parsed.classes.length > 0 ? parsed.classes : defaults.classes,
+          students: Array.isArray(parsed.students) ? parsed.students : defaults.students,
+          assignments: Array.isArray(parsed.assignments) ? parsed.assignments : defaults.assignments,
+          gradeColumns: Array.isArray(parsed.gradeColumns) ? parsed.gradeColumns : defaults.gradeColumns,
+          categoryMaxScores: {
+            ...defaults.categoryMaxScores,
+            ...(parsed.categoryMaxScores || {}),
+          },
+          directCategoryScores:
+            parsed.directCategoryScores && typeof parsed.directCategoryScores === 'object'
+              ? parsed.directCategoryScores
+              : defaults.directCategoryScores,
+          scores: parsed.scores && typeof parsed.scores === 'object' ? parsed.scores : defaults.scores,
+          visibility: {
+            ...defaults.visibility,
+            ...(parsed.visibility || {}),
+            showCategoryScoresToStudent: {
+              ...defaults.visibility.showCategoryScoresToStudent,
+              ...(parsed.visibility?.showCategoryScoresToStudent || {}),
+            },
+            showGradeColumnsToStudent: {
+              ...defaults.visibility.showGradeColumnsToStudent,
+              ...(parsed.visibility?.showGradeColumnsToStudent || {}),
+            },
+            showAssignmentsToStudent: {
+              ...defaults.visibility.showAssignmentsToStudent,
+              ...(parsed.visibility?.showAssignmentsToStudent || {}),
+            },
+          },
+        };
+      } catch (err) {
+        console.error('โหลดข้อมูลจาก localStorage ไม่สำเร็จ:', err);
+        return defaults;
+      }
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      if (!container) return;
+      const palette = {
+        success: 'bg-emerald-800 text-white border-emerald-600',
+        error: 'bg-rose-800 text-white border-rose-600',
+        warning: 'bg-amber-700 text-white border-amber-500',
+        info: 'bg-purple-900 text-white border-purple-700',
+      };
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto px-4 py-2.5 rounded-2xl border shadow-lg text-xs sm:text-sm font-medium ${palette[type] || palette.info}`;
+      el.textContent = message;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.remove();
+      }, 3200);
+    }
+
+    function openModal(html) {
+      const backdrop = document.getElementById('modalBackdrop');
+      const card = document.getElementById('modalCard');
+      if (!backdrop || !card) return;
+      card.innerHTML = html;
+      backdrop.classList.remove('hidden');
+      backdrop.classList.add('flex');
+    }
+
+    function closeModal() {
+      const backdrop = document.getElementById('modalBackdrop');
+      const card = document.getElementById('modalCard');
+      if (!backdrop || !card) return;
+      backdrop.classList.add('hidden');
+      backdrop.classList.remove('flex');
+      card.innerHTML = '';
+    }
+
+    function openConfirmModal(title, message, onConfirm) {
+      const backdrop = document.getElementById('confirmBackdrop');
+      const titleEl = document.getElementById('confirmTitle');
+      const msgEl = document.getElementById('confirmMessage');
+      const okBtn = document.getElementById('confirmOkBtn');
+      if (!backdrop || !titleEl || !msgEl || !okBtn) return;
+
+      titleEl.textContent = title;
+      msgEl.textContent = message;
+      confirmCallback = onConfirm;
+      okBtn.onclick = () => {
+        const fn = confirmCallback;
+        closeConfirmModal();
+        if (typeof fn === 'function') fn();
+      };
+
+      backdrop.classList.remove('hidden');
+      backdrop.classList.add('flex');
+    }
+
+    function closeConfirmModal() {
+      const backdrop = document.getElementById('confirmBackdrop');
+      if (!backdrop) return;
+      backdrop.classList.add('hidden');
+      backdrop.classList.remove('flex');
+      confirmCallback = null;
+    }
+
+    function formatThaiDateTime(isoString) {
+      if (!isoString) return '';
+      const d = new Date(isoString);
+      if (Number.isNaN(d.getTime())) return String(isoString);
+      return d.toLocaleString('th-TH', {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+
+    function getClassById(classId) {
+      return (appState.classes || []).find((c) => c.id === classId) || null;
+    }
+
+    function isAssignmentClosedForClass(asg, classId) {
+      if (!asg || !classId) return false;
+      return Array.isArray(asg.closedClassIds) && asg.closedClassIds.includes(classId);
+    }
+
+    function toggleAssignmentClassSubmission(assignmentId, classId) {
+      const asg = (appState.assignments || []).find((a) => a.id === assignmentId);
+      if (!asg || !classId) return;
+      if (!Array.isArray(asg.closedClassIds)) asg.closedClassIds = [];
+
+      const idx = asg.closedClassIds.indexOf(classId);
+      const clsName = getClassById(classId)?.name || 'ห้องเรียนนี้';
+      if (idx >= 0) {
+        asg.closedClassIds.splice(idx, 1);
+        saveState();
+        renderAll();
+        showToast(`เปิดรับใบงาน "${asg.title}" สำหรับห้อง ${clsName} แล้ว`, 'success');
+      } else {
+        asg.closedClassIds.push(classId);
+        saveState();
+        renderAll();
+        showToast(`ปิดรับใบงาน "${asg.title}" สำหรับห้อง ${clsName} แล้ว`, 'warning');
+      }
+    }
+
+    function getStudentClassLabel(stu) {
+      const cls = getClassById(stu.classId);
+      if (cls) return cls.name || `${cls.gradeLevel || ''}/${cls.room || ''}`;
+      return stu.className || 'ไม่ระบุห้อง';
+    }
+
+    function getSortedStudents(classFilter = 'all') {
+      const list = (appState.students || []).filter((s) => classFilter === 'all' || s.classId === classFilter);
+      return list.slice().sort((a, b) => {
+        const classA = getStudentClassLabel(a);
+        const classB = getStudentClassLabel(b);
+        const clsCmp = classA.localeCompare(classB, 'th', { numeric: true });
+        if (clsCmp !== 0) return clsCmp;
+        const rollA = parseInt(String(a.rollNumber || '999'), 10);
+        const rollB = parseInt(String(b.rollNumber || '999'), 10);
+        if (rollA !== rollB) return rollA - rollB;
+        return String(a.fullName || '').localeCompare(String(b.fullName || ''), 'th');
+      });
+    }
+
+    function getStudentsForAssignment(asg) {
+      const allSorted = getSortedStudents('all');
+      if (!asg || !asg.classId || asg.classId === 'all') return allSorted;
+      return allSorted.filter((s) => s.classId === asg.classId);
+    }
+
+    function getScoreCategoryLabel(catKey) {
+      const found = SCORE_CATEGORIES.find((c) => c.key === catKey);
+      return found ? found.label : 'คะแนนเก็บกลางภาค';
+    }
+
+    function computeStudentCategoryBreakdown(stu) {
+      const earnedByCat = {};
+      const maxByCat = {};
+
+      SCORE_CATEGORIES.forEach((cat) => {
+        earnedByCat[cat.key] = 0;
+        maxByCat[cat.key] = Number(appState.categoryMaxScores?.[cat.key] ?? cat.defaultMax);
+      });
+
+      (appState.gradeColumns || []).forEach((col) => {
+        const catKey = col.category || 'midterm_collect';
+        if (!(catKey in earnedByCat)) return;
+        const raw = appState.scores?.[stu.id]?.[col.id];
+        if (raw !== undefined && raw !== '' && !Number.isNaN(Number(raw))) {
+          earnedByCat[catKey] += Number(raw);
+        }
+      });
+
+      (appState.assignments || []).forEach((asg) => {
+        const catKey = asg.scoreCategory || asg.category || 'midterm_collect';
+        if (!(catKey in earnedByCat)) return;
+        const sub = asg.submissions?.[stu.id];
+        if (sub && sub.score !== undefined && sub.score !== '' && !Number.isNaN(Number(sub.score))) {
+          earnedByCat[catKey] += Number(sub.score);
+        }
+      });
+
+      SCORE_CATEGORIES.forEach((cat) => {
+        const directRaw = appState.directCategoryScores?.[stu.id]?.[cat.key];
+        if (directRaw !== undefined && directRaw !== '' && !Number.isNaN(Number(directRaw))) {
+          earnedByCat[cat.key] += Number(directRaw);
+        }
+        const cap = maxByCat[cat.key];
+        if (earnedByCat[cat.key] > cap) {
+          earnedByCat[cat.key] = cap;
+        }
+        if (earnedByCat[cat.key] < 0) {
+          earnedByCat[cat.key] = 0;
+        }
+      });
+
+      const totalEarned = SCORE_CATEGORIES.reduce((sum, cat) => sum + earnedByCat[cat.key], 0);
+      const totalMax = SCORE_CATEGORIES.reduce((sum, cat) => sum + maxByCat[cat.key], 0);
+
+      return { earnedByCat, maxByCat, totalEarned, totalMax };
+    }
+
+    function renderHeader() {
+      const settings = appState.schoolSettings || {};
+      const titleEl = document.getElementById('headerAppTitle');
+      const subEl = document.getElementById('headerSchoolSubtitle');
+      const badgeEl = document.getElementById('roleBadge');
+      const logoBox = document.getElementById('headerLogoBox');
+
+      if (titleEl) {
+        titleEl.textContent = settings.subjectName
+          ? `${settings.subjectName} — ระบบบันทึกคะแนนและติดตามงานนักเรียน`
+          : 'ระบบบันทึกคะแนนและติดตามงานนักเรียน';
+      }
+      if (subEl) {
+        subEl.textContent = [settings.schoolName, settings.termLabel].filter(Boolean).join(' • ') || 'จัดการชั้นเรียน ใบงาน การส่งงาน และคะแนนรวม';
+      }
+      if (badgeEl) {
+        if (currentView === 'teacher') {
+          badgeEl.textContent = 'โหมดครูผู้สอน';
+          badgeEl.className = 'px-3 py-1 rounded-full text-xs font-semibold bg-purple-100 text-purple-900';
+        } else if (currentView === 'student') {
+          const stu = (appState.students || []).find((s) => s.id === activeStudentId);
+          badgeEl.textContent = `โหมดนักเรียน: ${stu ? stu.fullName || stu.firstName : ''}`;
+          badgeEl.className = 'px-3 py-1 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-900';
+        } else {
+          badgeEl.textContent = 'หน้าเข้าสู่ระบบ';
+          badgeEl.className = 'px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-800';
+        }
+      }
+      if (logoBox) {
+        if (settings.logoUrl) {
+          logoBox.innerHTML = `<img src="${escapeHtml(settings.logoUrl)}" alt="โลโก้โรงเรียน" class="w-full h-full object-cover" />`;
+        } else {
+          logoBox.innerHTML = `<span class="text-sm font-bold text-purple-800">${escapeHtml((settings.subjectName || 'ส').slice(0, 2))}</span>`;
+        }
+      }
+    }
+
+    function openRoleSwitchModal() {
+      openModal(`
+        <div class="space-y-5">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-purple-950">สลับโหมด / เข้าสู่ระบบ</h3>
+            <button type="button" onclick="closeModal()" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">✕</button>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div class="p-4 rounded-2xl border border-purple-200 bg-purple-50/40 space-y-3">
+              <div class="text-sm font-bold text-purple-950">ครูผู้สอน</div>
+              <input
+                id="teacherUserInput"
+                type="text"
+                placeholder="กรอกชื่อผู้ใช้ครูผู้สอน"
+                onkeydown="if(event.key==='Enter') loginAsTeacher('teacherUserInput', 'teacherPassInput')"
+                class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm bg-white"
+              />
+              <input
+                id="teacherPassInput"
+                type="password"
+                placeholder="กรอกรหัสผ่านครูผู้สอน"
+                onkeydown="if(event.key==='Enter') loginAsTeacher('teacherUserInput', 'teacherPassInput')"
+                class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm bg-white"
+              />
+              <button
+                type="button"
+                onclick="loginAsTeacher('teacherUserInput', 'teacherPassInput')"
+                class="w-full py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                เข้าสู่โหมดครูผู้สอน
+              </button>
+            </div>
+
+            <div class="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/40 space-y-3">
+              <div class="text-sm font-bold text-emerald-950">นักเรียน</div>
+              <input
+                id="studentCodeInput"
+                type="text"
+                placeholder="กรอกรหัสนักเรียน"
+                class="w-full px-3 py-2 rounded-xl border border-emerald-200 text-sm bg-white"
+              />
+              <input
+                id="studentPassInput"
+                type="password"
+                placeholder="กรอกรหัสผ่านนักเรียน"
+                onkeydown="if(event.key==='Enter') loginAsStudent('studentCodeInput', 'studentPassInput')"
+                class="w-full px-3 py-2 rounded-xl border border-emerald-200 text-sm bg-white"
+              />
+              <button
+                type="button"
+                onclick="loginAsStudent('studentCodeInput', 'studentPassInput')"
+                class="w-full py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                เข้าสู่โหมดนักเรียน
+              </button>
+            </div>
+          </div>
+
+          <div class="flex justify-between items-center pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onclick="logoutToLogin()"
+              class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+            >
+              กลับไปหน้าแรกเข้าสู่ระบบ
+            </button>
+            <button
+              type="button"
+              onclick="closeModal()"
+              class="px-3.5 py-2 rounded-xl bg-purple-100 text-purple-900 text-xs font-semibold cursor-pointer"
+            >
+              ปิดหน้าต่าง
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    function logoutToLogin() {
+      pushViewHistory();
+      currentView = 'login';
+      activeStudentId = null;
+      closeModal();
+      renderAll(false);
+    }
+
+    function renderAll(recordHistory = true) {
+      if (recordHistory && appState) {
+        pushViewHistory();
+      }
+      renderHeader();
+      const root = document.getElementById('appRoot');
+      if (!root) return;
+      if (currentView === 'login') {
+        renderLoginScreen(root);
+      } else if (currentView === 'student') {
+        renderStudentPortal(root);
+      } else {
+        renderTeacherPortal(root);
+      }
+    }
+
+    function renderLoginScreen(root) {
+      root.innerHTML = `
+        <div class="max-w-3xl mx-auto py-4 sm:py-8 space-y-6">
+          <div class="text-center space-y-1.5">
+            <h2 class="text-xl sm:text-2xl font-bold text-purple-950">เข้าสู่ระบบ</h2>
+            <p class="text-xs sm:text-sm text-purple-700">กรุณาเลือกช่องทางเข้าสู่ระบบสำหรับครูผู้สอนหรือนักเรียน</p>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div class="bg-white rounded-3xl border border-purple-200 p-5 sm:p-6 shadow-sm space-y-4">
+              <div class="space-y-1">
+                <span class="inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-100 text-purple-900">ครูผู้สอน</span>
+                <h3 class="text-base font-bold text-purple-950">เข้าสู่โหมดครูผู้สอน</h3>
+              </div>
+              <div class="space-y-1.5">
+                <label class="block text-xs font-semibold text-purple-900">ชื่อผู้ใช้ครูผู้สอน</label>
+                <input
+                  id="homeTeacherUserInput"
+                  type="text"
+                  placeholder="กรอกชื่อผู้ใช้ครูผู้สอน"
+                  onkeydown="if(event.key==='Enter') loginAsTeacher('homeTeacherUserInput', 'homeTeacherPassInput')"
+                  class="w-full px-3.5 py-2.5 rounded-xl border border-purple-200 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <label class="block text-xs font-semibold text-purple-900">รหัสผ่านครูผู้สอน</label>
+                <input
+                  id="homeTeacherPassInput"
+                  type="password"
+                  placeholder="กรอกรหัสผ่านครูผู้สอน"
+                  onkeydown="if(event.key==='Enter') loginAsTeacher('homeTeacherUserInput', 'homeTeacherPassInput')"
+                  class="w-full px-3.5 py-2.5 rounded-xl border border-purple-200 text-sm focus:outline-none focus:ring-2 focus:ring-purple-400"
+                />
+              </div>
+              <button
+                type="button"
+                onclick="loginAsTeacher('homeTeacherUserInput', 'homeTeacherPassInput')"
+                class="w-full py-2.5 px-4 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-sm font-semibold transition cursor-pointer"
+              >
+                เข้าสู่โหมดครูผู้สอน
+              </button>
+            </div>
+
+            <div class="bg-white rounded-3xl border border-emerald-200 p-5 sm:p-6 shadow-sm space-y-4">
+              <div class="space-y-1">
+                <span class="inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-900">นักเรียน</span>
+                <h3 class="text-base font-bold text-emerald-950">เข้าสู่โหมดนักเรียน</h3>
+              </div>
+              <div class="space-y-1.5">
+                <label class="block text-xs font-semibold text-emerald-900">รหัสนักเรียน</label>
+                <input
+                  id="homeStudentCodeInput"
+                  type="text"
+                  placeholder="กรอกรหัสนักเรียน"
+                  onkeydown="if(event.key==='Enter') loginAsStudent('homeStudentCodeInput', 'homeStudentPassInput')"
+                  class="w-full px-3.5 py-2.5 rounded-xl border border-emerald-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                />
+              </div>
+              <div class="space-y-1.5">
+                <label class="block text-xs font-semibold text-emerald-900">รหัสผ่านนักเรียน</label>
+                <input
+                  id="homeStudentPassInput"
+                  type="password"
+                  placeholder="กรอกรหัสผ่านนักเรียน"
+                  onkeydown="if(event.key==='Enter') loginAsStudent('homeStudentCodeInput', 'homeStudentPassInput')"
+                  class="w-full px-3.5 py-2.5 rounded-xl border border-emerald-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-400"
+                />
+              </div>
+              <button
+                type="button"
+                onclick="loginAsStudent('homeStudentCodeInput', 'homeStudentPassInput')"
+                class="w-full py-2.5 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold transition cursor-pointer"
+              >
+                เข้าสู่โหมดนักเรียน
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function loginAsTeacher(userInputId = 'teacherUserInput', passInputId = 'teacherPassInput') {
+      const userInput = document.getElementById(userInputId);
+      const passInput = document.getElementById(passInputId);
+      const enteredUser = (userInput?.value || '').trim();
+      const enteredPass = (passInput?.value || '').trim();
+      const expectedUser = String(appState.teacherAuth?.username || 'krucen').trim();
+      const expectedPass = String(appState.teacherAuth?.passcode || '2569').trim();
+      if (enteredUser !== expectedUser || enteredPass !== expectedPass) {
+        showToast('ชื่อผู้ใช้หรือรหัสผ่านครูผู้สอนไม่ถูกต้อง', 'error');
+        return;
+      }
+      currentView = 'teacher';
+      activeTeacherTab = 'overview';
+      if (Array.isArray(appState.assignments) && appState.assignments.length > 0) {
+        if (!activeAssignmentId || !appState.assignments.some((a) => a.id === activeAssignmentId)) {
+          activeAssignmentId = appState.assignments[0].id;
+        }
+      }
+      closeModal();
+      renderAll();
+      showToast('เข้าสู่โหมดครูผู้สอนเรียบร้อยแล้ว', 'success');
+    }
+
+    function loginAsStudent(codeInputId = 'studentCodeInput', passInputId = 'studentPassInput') {
+      const code = (document.getElementById(codeInputId)?.value || '').trim();
+      const pass = (document.getElementById(passInputId)?.value || '').trim();
+      if (!code) {
+        showToast('กรุณากรอกรหัสนักเรียน', 'warning');
+        return;
+      }
+      const stu = (appState.students || []).find(
+        (s) => String(s.studentCode || '').trim() === code
+      );
+      if (!stu) {
+        showToast('ไม่พบรหัสนักเรียนนี้ในระบบ', 'error');
+        return;
+      }
+      if (String(stu.password || '1234') !== pass) {
+        showToast('รหัสผ่านนักเรียนไม่ถูกต้อง', 'error');
+        return;
+      }
+      activeStudentId = stu.id;
+      currentView = 'student';
+      closeModal();
+      renderAll();
+      showToast(`ยินดีต้อนรับ ${stu.fullName || stu.firstName}`, 'success');
+    }
+
+    function renderTeacherPortal(root) {
+      const tabs = [
+        { id: 'overview', label: '1. ภาพรวม' },
+        { id: 'students', label: '2. จัดการนักเรียนและห้อง' },
+        { id: 'assignments', label: '3. งานและการส่งงาน' },
+        { id: 'scores', label: '4. คะแนนรวม' },
+        { id: 'settings', label: '5. ตั้งค่า' },
+      ];
+
+      root.innerHTML = `
+        <nav class="flex items-center gap-2 overflow-x-auto pb-1">
+          ${tabs
+            .map(
+              (t) => `
+            <button
+              type="button"
+              onclick="switchTeacherTab('${t.id}')"
+              class="px-4 py-2 rounded-2xl text-xs sm:text-sm font-semibold whitespace-nowrap transition cursor-pointer ${
+                activeTeacherTab === t.id
+                  ? 'bg-purple-800 text-white shadow-sm'
+                  : 'bg-white text-purple-900 border border-purple-200 hover:bg-purple-50'
+              }"
+            >
+              ${t.label}
+            </button>
+          `
+            )
+            .join('')}
+        </nav>
+        <section id="teacherTabPanel"></section>
+      `;
+
+      const panel = document.getElementById('teacherTabPanel');
+      if (activeTeacherTab === 'overview') renderOverviewTab(panel);
+      else if (activeTeacherTab === 'students') renderStudentsTab(panel);
+      else if (activeTeacherTab === 'assignments') renderAssignmentsTab(panel);
+      else if (activeTeacherTab === 'scores') renderScoresTab(panel);
+      else if (activeTeacherTab === 'settings') renderSettingsTab(panel);
+    }
+
+    function switchTeacherTab(tabId) {
+      activeTeacherTab = tabId;
+      renderAll();
+    }
+
+    function renderOverviewTab(panel) {
+      const pendingAlerts = [];
+      (appState.assignments || []).forEach((asg) => {
+        const targets = getStudentsForAssignment(asg);
+        const missingStudents = targets.filter((stu) => !asg.submissions?.[stu.id]?.submitted);
+        if (missingStudents.length > 0) {
+          pendingAlerts.push({ asg, missingStudents });
+        }
+      });
+
+      const totalMissingCount = pendingAlerts.reduce((acc, item) => acc + item.missingStudents.length, 0);
+      const expandedMap = window.__overviewExpandedMissing || {};
+
+      const classSummaryRows = (appState.classes || []).map((cls) => {
+        const classStudents = getSortedStudents(cls.id);
+        let submittedTotal = 0;
+        let missingTotal = 0;
+        let gradedTotal = 0;
+
+        (appState.assignments || []).forEach((asg) => {
+          if (asg.classId && asg.classId !== 'all' && asg.classId !== cls.id) return;
+          classStudents.forEach((stu) => {
+            const sub = asg.submissions?.[stu.id];
+            if (sub?.submitted) {
+              submittedTotal += 1;
+              if (sub?.graded) gradedTotal += 1;
+            } else {
+              missingTotal += 1;
+            }
+          });
+        });
+
+        return {
+          cls,
+          studentCount: classStudents.length,
+          submittedTotal,
+          missingTotal,
+          gradedTotal,
+        };
+      });
+
+      panel.innerHTML = `
+        <div class="space-y-4">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="bg-white rounded-3xl border border-purple-200 p-5">
+              <div class="text-xs text-slate-500">จำนวนห้องเรียน</div>
+              <div class="text-2xl font-bold text-purple-950 mt-1">${appState.classes.length} ห้อง</div>
+            </div>
+            <div class="bg-white rounded-3xl border border-purple-200 p-5">
+              <div class="text-xs text-slate-500">จำนวนนักเรียนทั้งหมด</div>
+              <div class="text-2xl font-bold text-purple-950 mt-1">${appState.students.length} คน</div>
+            </div>
+            <div class="bg-white rounded-3xl border border-purple-200 p-5">
+              <div class="text-xs text-slate-500">จำนวนงานที่มอบหมาย</div>
+              <div class="text-2xl font-bold text-purple-950 mt-1">${appState.assignments.length} งาน</div>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-3xl border border-purple-200 p-5 space-y-3">
+            <h3 class="text-base font-bold text-purple-950">สรุปการส่งงาน ค้างงาน และตรวจแล้ว แยกตามห้องเรียน</h3>
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs sm:text-sm text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-purple-100 bg-purple-50/70 text-purple-950">
+                    <th class="py-2.5 px-3">ห้อง / ชั้น</th>
+                    <th class="py-2.5 px-3 text-right">นักเรียน</th>
+                    <th class="py-2.5 px-3 text-right">ส่งงานแล้ว</th>
+                    <th class="py-2.5 px-3 text-right">ค้างงาน</th>
+                    <th class="py-2.5 px-3 text-right">ตรวจแล้ว</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${
+                    classSummaryRows
+                      .map(
+                        (row) => `
+                    <tr class="border-b border-slate-100">
+                      <td class="py-2 px-3 font-bold text-purple-950">${escapeHtml(row.cls.name || `${row.cls.gradeLevel}/${row.cls.room}`)}</td>
+                      <td class="py-2 px-3 text-right">${row.studentCount} คน</td>
+                      <td class="py-2 px-3 text-right font-semibold text-emerald-700">${row.submittedTotal} รายการ</td>
+                      <td class="py-2 px-3 text-right font-semibold ${row.missingTotal > 0 ? 'text-rose-700' : 'text-slate-500'}">${row.missingTotal} รายการ</td>
+                      <td class="py-2 px-3 text-right font-semibold text-purple-800">${row.gradedTotal} รายการ</td>
+                    </tr>
+                  `
+                      )
+                      .join('') ||
+                    '<tr><td colspan="5" class="py-3 text-center text-slate-400">ยังไม่มีข้อมูลห้องเรียน</td></tr>'
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-3xl border ${totalMissingCount > 0 ? 'border-rose-200' : 'border-emerald-200'} p-5 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-base font-bold ${totalMissingCount > 0 ? 'text-rose-900' : 'text-emerald-900'}">
+                ${totalMissingCount > 0 ? `แจ้งเตือนนักเรียนค้างส่งงาน (${totalMissingCount} รายการค้าง)` : 'ไม่พบงานค้างส่งในระบบ'}
+              </h3>
+              <button type="button" onclick="switchTeacherTab('assignments')" class="px-3 py-1.5 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer">
+                ไปหน้าตรวจงาน
+              </button>
+            </div>
+            ${
+              pendingAlerts.length > 0
+                ? `
+              <div class="space-y-2">
+                ${pendingAlerts
+                  .map((item) => {
+                    const isOpen = Boolean(expandedMap[item.asg.id]);
+                    return `
+                    <div class="rounded-2xl bg-rose-50/70 border border-rose-100 p-3 text-xs space-y-2">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="font-bold text-rose-950">${escapeHtml(item.asg.title)} — ค้าง ${item.missingStudents.length} คน</div>
+                        <button type="button" onclick="toggleOverviewMissingList('${escapeHtml(item.asg.id)}')" class="px-2.5 py-1 rounded-lg bg-white border border-rose-200 text-rose-800 font-semibold hover:bg-rose-100 cursor-pointer">
+                          ${isOpen ? 'ซ่อนรายชื่อคนค้าง' : `เปิดดูรายชื่อคนค้าง (${item.missingStudents.length})`}
+                        </button>
+                      </div>
+                      ${
+                        isOpen
+                          ? `
+                        <div class="text-rose-800 space-y-0.5 pl-2 border-l-2 border-rose-200">
+                          ${item.missingStudents
+                            .map(
+                              (s) =>
+                                `<div>• ${escapeHtml(getStudentClassLabel(s))} เลขที่ ${escapeHtml(s.rollNumber || '-')} ${escapeHtml(s.fullName || s.firstName)}</div>`
+                            )
+                            .join('')}
+                        </div>
+                      `
+                          : ''
+                      }
+                    </div>
+                  `;
+                  })
+                  .join('')}
+              </div>
+            `
+                : '<p class="text-xs text-emerald-700">นักเรียนทุกคนส่งงานครบตามที่มอบหมายแล้ว</p>'
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    function toggleOverviewMissingList(assignmentId) {
+      if (!window.__overviewExpandedMissing) window.__overviewExpandedMissing = {};
+      window.__overviewExpandedMissing[assignmentId] = !window.__overviewExpandedMissing[assignmentId];
+      renderAll();
+    }
+
+    function renderStudentsTab(panel) {
+      const sortedStudents = getSortedStudents(selectedClassFilter);
+      const classOptions = [
+        `<option value="all" ${selectedClassFilter === 'all' ? 'selected' : ''}>ทุกห้องเรียน (${appState.students.length} คน)</option>`,
+        ...(appState.classes || []).map(
+          (c) =>
+            `<option value="${escapeHtml(c.id)}" ${selectedClassFilter === c.id ? 'selected' : ''}>${escapeHtml(c.name || `${c.gradeLevel}/${c.room}`)}</option>`
+        ),
+      ].join('');
+
+      panel.innerHTML = `
+        <div class="space-y-4">
+          <div class="bg-white rounded-3xl border border-purple-200 p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-base font-bold text-purple-950">จัดการห้องเรียนและรายชื่อนักเรียน</h3>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="openAddClassModal()" class="px-3.5 py-2 rounded-xl bg-purple-100 hover:bg-purple-200 text-purple-900 text-xs font-semibold cursor-pointer">
+                  + เพิ่มห้องเรียน
+                </button>
+                <button type="button" onclick="openBulkAddStudentsModal()" class="px-3.5 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer">
+                  + กรอกยาวหลายรายชื่อ
+                </button>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <label class="text-xs font-semibold text-purple-900">กรองตามห้อง:</label>
+                <select onchange="changeClassFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-purple-200 text-xs sm:text-sm bg-purple-50/40">
+                  ${classOptions}
+                </select>
+              </div>
+              <div class="text-xs text-slate-500">เรียงตามห้อง/ชั้น และเลขที่อัตโนมัติ</div>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs sm:text-sm text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-purple-100 bg-purple-50/70 text-purple-950">
+                    <th class="py-2.5 px-3">ห้อง/ชั้น</th>
+                    <th class="py-2.5 px-3">เลขที่</th>
+                    <th class="py-2.5 px-3">รหัสประจำตัว</th>
+                    <th class="py-2.5 px-3">ชื่อ-นามสกุล</th>
+                    <th class="py-2.5 px-3">รหัสผ่าน</th>
+                    <th class="py-2.5 px-3 text-right">จัดการ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${
+                    sortedStudents
+                      .map(
+                        (stu) => `
+                    <tr class="border-b border-slate-100 hover:bg-purple-50/30">
+                      <td class="py-2 px-3 font-semibold text-purple-900">${escapeHtml(getStudentClassLabel(stu))}</td>
+                      <td class="py-2 px-3">${escapeHtml(stu.rollNumber || '-')}</td>
+                      <td class="py-2 px-3">${escapeHtml(stu.studentCode || '-')}</td>
+                      <td class="py-2 px-3 font-medium">${escapeHtml(stu.fullName || `${stu.prefix || ''} ${stu.firstName || ''} ${stu.lastName || ''}`.trim())}</td>
+                      <td class="py-2 px-3 font-mono text-xs bg-slate-50 rounded">${escapeHtml(stu.password || '-')}</td>
+                      <td class="py-2 px-3 text-right whitespace-nowrap space-x-1">
+                        <button type="button" onclick="openEditStudentPasswordModal('${escapeHtml(stu.id)}')" class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-semibold cursor-pointer">
+                          เปลี่ยนรหัส
+                        </button>
+                        <button type="button" onclick="deleteStudent('${escapeHtml(stu.id)}')" class="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-800 text-xs font-semibold cursor-pointer">
+                          ลบ
+                        </button>
+                      </td>
+                    </tr>
+                  `
+                      )
+                      .join('') ||
+                    '<tr><td colspan="6" class="py-4 text-center text-slate-400">ยังไม่มีรายชื่อนักเรียน</td></tr>'
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function changeClassFilter(val) {
+      selectedClassFilter = val;
+      renderAll();
+    }
+
+    function openAddClassModal() {
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-purple-950">เพิ่มห้องเรียนใหม่</h3>
+            <button type="button" onclick="closeModal()" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">✕</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-purple-900 mb-1">ระดับชั้น (เช่น ม.1, ป.5)</label>
+              <input id="newClassGrade" type="text" placeholder="ม.1" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-purple-900 mb-1">ห้องที่ (เช่น 1, 2)</label>
+              <input id="newClassRoom" type="text" placeholder="3" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-semibold cursor-pointer">ยกเลิก</button>
+            <button type="button" onclick="saveNewClass()" class="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer">บันทึกห้องเรียน</button>
+          </div>
+        </div>
+      `);
+    }
+
+    function saveNewClass() {
+      const gradeLevel = (document.getElementById('newClassGrade')?.value || '').trim();
+      const room = (document.getElementById('newClassRoom')?.value || '').trim();
+      if (!gradeLevel || !room) {
+        showToast('กรุณากรอกระดับชั้นและห้องให้ครบถ้วน', 'warning');
+        return;
+      }
+      const id = `cls-${Date.now()}`;
+      appState.classes.push({
+        id,
+        gradeLevel,
+        room,
+        name: `${gradeLevel}/${room}`,
+      });
+      saveState();
+      closeModal();
+      renderAll();
+      showToast(`เพิ่มห้อง ${gradeLevel}/${room} เรียบร้อยแล้ว`, 'success');
+    }
+
+    function openBulkAddStudentsModal() {
+      const classOpts = (appState.classes || [])
+        .map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name || `${c.gradeLevel}/${c.room}`)}</option>`)
+        .join('');
+
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-purple-950">เพิ่มนักเรียนแบบกรอกยาว (วางข้อความทีละหลายบรรทัด)</h3>
+            <button type="button" onclick="closeModal()" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">✕</button>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-purple-900 mb-1">เลือกห้อง / ชั้นเรียน</label>
+            <select id="bulkStudentClassId" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm bg-white">
+              ${classOpts}
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-purple-900 mb-1">
+              วางรายชื่อ (ตัวเลข 2 ตัวแรกเป็นเลขที่ ตามด้วยรหัสนักเรียน คำนำหน้า ชื่อ นามสกุล)
+            </label>
+            <textarea
+              id="bulkStudentText"
+              rows="7"
+              placeholder="01\t15651\tด.ญ.\tภัทสรา\tลุงซอ&#10;02\t15652\tด.ช.\tกิตติภพ\tใจดี"
+              class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm font-mono"
+            ></textarea>
+          </div>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-semibold cursor-pointer">ยกเลิก</button>
+            <button type="button" onclick="processBulkStudents()" class="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer">
+              นำเข้ารายชื่อนักเรียน
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    function processBulkStudents() {
+      const classId = document.getElementById('bulkStudentClassId')?.value;
+      const rawText = document.getElementById('bulkStudentText')?.value || '';
+      if (!classId) {
+        showToast('กรุณาเลือกห้องเรียนก่อน', 'warning');
+        return;
+      }
+
+      const lines = rawText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+
+      if (lines.length === 0) {
+        showToast('กรุณาวางรายชื่อนักเรียนอย่างน้อย 1 บรรทัด', 'warning');
+        return;
+      }
+
+      let addedCount = 0;
+      lines.forEach((line, idx) => {
+        const tokens = line.split(/\t+|\s{2,}/).map((t) => t.trim()).filter(Boolean);
+        let rollNumber = '';
+        let studentCode = '';
+        let prefix = '';
+        let firstName = '';
+        let lastName = '';
+
+        if (tokens.length >= 2) {
+          const firstTokenDigits = tokens[0].match(/^\d{1,2}/);
+          if (firstTokenDigits) {
+            rollNumber = firstTokenDigits[0].padStart(2, '0');
+            const restFirst = tokens[0].slice(firstTokenDigits[0].length).trim();
+            if (restFirst) {
+              studentCode = restFirst;
+              prefix = tokens[1] || '';
+              firstName = tokens[2] || '';
+              lastName = tokens.slice(3).join(' ');
+            } else {
+              studentCode = tokens[1] || '';
+              prefix = tokens[2] || '';
+              firstName = tokens[3] || '';
+              lastName = tokens.slice(4).join(' ');
+            }
+          } else {
+            const m = line.match(/^(\d{1,2})\s*(\S+)\s+(ด\.ช\.|ด\.ญ\.|นาย|นางสาว)?\s*(\S+)\s*(.*)$/);
+            if (m) {
+              rollNumber = m[1].padStart(2, '0');
+              studentCode = m[2] || '';
+              prefix = m[3] || '';
+              firstName = m[4] || '';
+              lastName = (m[5] || '').trim();
+            }
+          }
+        }
+
+        if (!firstName && tokens.length > 0) {
+          firstName = tokens[tokens.length - 1];
+        }
+
+        const fullName = [prefix, firstName, lastName].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+        appState.students.push({
+          id: `stu-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          classId,
+          rollNumber: rollNumber || String(idx + 1).padStart(2, '0'),
+          studentCode,
+          prefix,
+          firstName,
+          lastName,
+          fullName: fullName || line,
+          password: '1234',
+        });
+        addedCount += 1;
+      });
+
+      saveState();
+      closeModal();
+      renderAll();
+      showToast(`นำเข้ารายชื่อนักเรียนสำเร็จ ${addedCount} คน`, 'success');
+    }
+
+    function openEditStudentPasswordModal(studentId) {
+      const stu = (appState.students || []).find((s) => s.id === studentId);
+      if (!stu) return;
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-purple-950">เปลี่ยนรหัสผ่านนักเรียน</h3>
+            <button type="button" onclick="closeModal()" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">✕</button>
+          </div>
+          <p class="text-xs text-slate-600">นักเรียน: <b>${escapeHtml(stu.fullName || stu.firstName)}</b> (${escapeHtml(getStudentClassLabel(stu))})</p>
+          <div>
+            <label class="block text-xs font-semibold text-purple-900 mb-1">รหัสผ่านใหม่</label>
+            <input id="editStuPassInput" type="text" value="${escapeHtml(stu.password || '')}" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+          </div>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-semibold cursor-pointer">ยกเลิก</button>
+            <button type="button" onclick="saveStudentPasswordByTeacher('${escapeHtml(stu.id)}')" class="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer">บันทึกรหัสผ่าน</button>
+          </div>
+        </div>
+      `);
+    }
+
+    function saveStudentPasswordByTeacher(studentId) {
+      const val = (document.getElementById('editStuPassInput')?.value || '').trim();
+      if (!val) {
+        showToast('กรุณากรอกรหัสผ่านใหม่', 'warning');
+        return;
+      }
+      const stu = (appState.students || []).find((s) => s.id === studentId);
+      if (!stu) return;
+      stu.password = val;
+      saveState();
+      closeModal();
+      renderAll();
+      showToast('อัปเดตรหัสผ่านนักเรียนเรียบร้อยแล้ว', 'success');
+    }
+
+    function deleteStudent(studentId) {
+      const stu = (appState.students || []).find((s) => s.id === studentId);
+      if (!stu) return;
+      openConfirmModal(
+        'ยืนยันการลบนักเรียน',
+        `ต้องการลบรายชื่อ "${stu.fullName || stu.firstName}" ออกจากระบบใช่หรือไม่?`,
+        () => {
+          appState.students = appState.students.filter((s) => s.id !== studentId);
+          saveState();
+          renderAll();
+          showToast('ลบรายชื่อนักเรียนเรียบร้อยแล้ว', 'info');
+        }
+      );
+    }
+
+    function renderAssignmentsTab(panel) {
+      const assignments = Array.isArray(appState.assignments) ? appState.assignments : [];
+      if (assignments.length === 0) {
+        activeAssignmentId = null;
+      } else if (!assignments.some((a) => a.id === activeAssignmentId)) {
+        activeAssignmentId = assignments[0].id;
+      }
+
+      const selectedAsg = assignments.find((a) => a.id === activeAssignmentId) || null;
+      const classFilterOptions = [
+        `<option value="all" ${selectedClassFilter === 'all' ? 'selected' : ''}>ทุกห้องเรียน</option>`,
+        ...(appState.classes || []).map(
+          (c) =>
+            `<option value="${escapeHtml(c.id)}" ${selectedClassFilter === c.id ? 'selected' : ''}>${escapeHtml(c.name || `${c.gradeLevel}/${c.room}`)}</option>`
+        ),
+      ].join('');
+
+      const allSubmittedItems = [];
+      assignments.forEach((asg) => {
+        const targets = getStudentsForAssignment(asg).filter(
+          (s) => selectedClassFilter === 'all' || s.classId === selectedClassFilter
+        );
+        targets.forEach((stu) => {
+          const sub = asg.submissions?.[stu.id];
+          if (sub?.submitted) {
+            allSubmittedItems.push({ asg, stu, sub });
+          }
+        });
+      });
+
+      const ungradedAllSubmittedCount = allSubmittedItems.filter((item) => !item.sub?.graded).length;
+
+      panel.innerHTML = `
+        <div class="space-y-4">
+          <div class="bg-white rounded-3xl border border-purple-200 p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-base font-bold text-purple-950">มอบหมายงาน ตรวจงาน และเปิด/ปิดคะแนนให้นักเรียน</h3>
+                <p class="text-xs text-slate-500">ใบงานที่ครูสั่งทั้งหมดจะแสดงต่อเนื่องด้านล่าง กดปุ่มเลือกเพื่อตรวจหรือจัดการทีละใบงานได้ทันที</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onclick="toggleAllSubmittedQueue()"
+                  class="px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                    showAllSubmittedQueue
+                      ? 'bg-rose-700 text-white shadow-sm'
+                      : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+                  }"
+                >
+                  ${showAllSubmittedQueue ? 'กลับไปดูแยกตามใบงาน' : `นักเรียนที่ส่งงานแล้ว (${allSubmittedItems.length} คน${ungradedAllSubmittedCount > 0 ? ` • รอตรวจ ${ungradedAllSubmittedCount}` : ''})`}
+                </button>
+                <button type="button" onclick="openCreateAssignmentModal()" class="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer">
+                  + สร้างใบงาน / มอบหมายงานใหม่
+                </button>
+              </div>
+            </div>
+
+            ${
+              showAllSubmittedQueue
+                ? `
+              <div class="rounded-3xl border border-rose-200 bg-rose-50/30 p-4 sm:p-5 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 class="text-base font-bold text-rose-950">รายชื่อนักเรียนที่ส่งงานแล้วทั้งหมด (รวมทุกใบงานไม่ต้องแยกเปิดทีละงาน)</h4>
+                    <p class="text-xs text-slate-600">แสดงเฉพาะคนที่ส่งงานแล้ว สามารถกดตรวจงานและให้คะแนนได้จากรายการนี้ทันที</p>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <label class="text-xs font-semibold text-purple-900">กรองห้อง:</label>
+                    <select onchange="changeClassFilter(this.value)" class="px-2.5 py-1 rounded-xl border border-purple-200 text-xs bg-white">
+                      ${classFilterOptions}
+                    </select>
+                  </div>
+                </div>
+
+                <div class="overflow-x-auto bg-white rounded-2xl border border-rose-100">
+                  <table class="w-full text-xs text-left border-collapse">
+                    <thead>
+                      <tr class="border-b border-rose-100 bg-rose-50/70 text-rose-950">
+                        <th class="py-2 px-2.5">ห้อง/ชั้น</th>
+                        <th class="py-2 px-2.5">เลขที่</th>
+                        <th class="py-2 px-2.5">ชื่อ-นามสกุล</th>
+                        <th class="py-2 px-2.5">ใบงานที่ส่ง</th>
+                        <th class="py-2 px-2.5">วันเวลาที่ส่ง / สถานะ</th>
+                        <th class="py-2 px-2.5">รูปที่ส่ง (สูงสุด 5)</th>
+                        <th class="py-2 px-2.5 text-right">คะแนน</th>
+                        <th class="py-2 px-2.5 text-right">ตรวจงาน</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${
+                        allSubmittedItems
+                          .map(({ asg, stu, sub }) => {
+                            const maxScore = Number(asg.maxScore ?? 10);
+                            const curScore = sub.score !== undefined && sub.score !== '' ? Number(sub.score) : '';
+                            const photos = Array.isArray(sub.photos) ? sub.photos.slice(0, 5) : [];
+                            const statusBadge = sub.graded
+                              ? '<span class="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-semibold">ตรวจงานแล้ว</span>'
+                              : '<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white font-bold">รอตรวจ</span>';
+
+                            const thumbsHtml =
+                              photos.length > 0
+                                ? `<div class="flex flex-wrap gap-1">
+                                    ${photos
+                                      .map(
+                                        (p, idx) => `
+                                      <button type="button" onclick="openPhotoPreviewModal('${escapeHtml(asg.id)}', '${escapeHtml(stu.id)}', ${idx})" class="w-9 h-9 rounded-lg overflow-hidden border border-purple-200 hover:ring-2 hover:ring-purple-400 cursor-pointer shrink-0">
+                                        <img src="${escapeHtml(p)}" alt="รูปที่ ${idx + 1}" class="w-full h-full object-cover" />
+                                      </button>
+                                    `
+                                      )
+                                      .join('')}
+                                  </div>`
+                                : '<span class="text-slate-400">-</span>';
+
+                            return `
+                          <tr class="border-b border-slate-100 hover:bg-rose-50/20">
+                            <td class="py-2 px-2.5 font-medium text-purple-900 whitespace-nowrap">${escapeHtml(getStudentClassLabel(stu))}</td>
+                            <td class="py-2 px-2.5 whitespace-nowrap">${escapeHtml(stu.rollNumber || '-')}</td>
+                            <td class="py-2 px-2.5 font-medium whitespace-nowrap">${escapeHtml(stu.fullName || stu.firstName)}</td>
+                            <td class="py-2 px-2.5 font-semibold text-purple-950">${escapeHtml(asg.title)}</td>
+                            <td class="py-2 px-2.5 whitespace-nowrap">
+                              ${statusBadge}
+                              ${sub.submittedAt ? `<div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(formatThaiDateTime(sub.submittedAt))}</div>` : ''}
+                            </td>
+                            <td class="py-2 px-2.5">${thumbsHtml}</td>
+                            <td class="py-2 px-2.5 text-right whitespace-nowrap">
+                              <span class="font-bold text-purple-950">${curScore !== '' ? escapeHtml(curScore) : '-'}</span>
+                              <span class="text-slate-400"> / ${escapeHtml(maxScore)}</span>
+                            </td>
+                            <td class="py-2 px-2.5 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onclick="openGradeStudentModal('${escapeHtml(asg.id)}', '${escapeHtml(stu.id)}')"
+                                class="px-2.5 py-1 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer"
+                              >
+                                ${sub.graded ? 'แก้ไขตรวจ' : 'ตรวจงาน'}
+                              </button>
+                            </td>
+                          </tr>
+                        `;
+                          })
+                          .join('') ||
+                        '<tr><td colspan="8" class="py-5 text-center text-slate-400">ยังไม่มีนักเรียนส่งงานในรายการที่เลือก</td></tr>'
+                      }
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            `
+                : `
+            ${
+              assignments.length === 0
+                ? '<p class="text-sm text-slate-400 py-4 text-center">ยังไม่มีใบงานที่มอบหมาย</p>'
+                : `
+              <div class="space-y-2 p-3.5 rounded-2xl bg-purple-50/50 border border-purple-100">
+                <div class="text-xs font-bold text-purple-950">ใบงานที่ครูสั่งทั้งหมด (${assignments.length} งาน — แสดงต่อเนื่องและเลือกตรวจได้):</div>
+                <div class="flex flex-wrap gap-2">
+                  ${assignments
+                    .map((a, idx) => {
+                      const isSelected = a.id === selectedAsg?.id;
+                      const targets = getStudentsForAssignment(a);
+                      const submittedCount = targets.filter((s) => a.submissions?.[s.id]?.submitted).length;
+                      const ungradedSubmittedCount = targets.filter(
+                        (s) => a.submissions?.[s.id]?.submitted && !a.submissions?.[s.id]?.graded
+                      ).length;
+                      return `
+                      <button
+                        type="button"
+                        onclick="selectAssignmentTab('${escapeHtml(a.id)}')"
+                        class="px-3.5 py-2 rounded-2xl text-xs font-semibold border transition cursor-pointer text-left ${
+                          isSelected
+                            ? 'bg-purple-800 text-white border-purple-800 shadow-sm'
+                            : 'bg-white hover:bg-purple-100 text-purple-950 border-purple-200'
+                        }"
+                      >
+                        <div class="flex items-center gap-1.5">
+                          <span>${idx + 1}. ${escapeHtml(a.title)}</span>
+                          ${
+                            ungradedSubmittedCount > 0
+                              ? `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-600 text-white">ส่งใหม่ ${ungradedSubmittedCount}</span>`
+                              : ''
+                          }
+                        </div>
+                        <div class="text-[10px] mt-0.5 ${isSelected ? 'text-purple-200' : 'text-purple-700'}">
+                          ${escapeHtml(getScoreCategoryLabel(a.scoreCategory))} • ส่งแล้ว ${submittedCount}/${targets.length} คน
+                        </div>
+                      </button>
+                    `;
+                    })
+                    .join('')}
+                </div>
+              </div>
+            `
+            }
+
+            ${
+              selectedAsg
+                ? (() => {
+                    const asg = selectedAsg;
+                    const maxScore = Number(asg.maxScore ?? 10);
+                    const targetStudents = getStudentsForAssignment(asg).filter(
+                      (s) => selectedClassFilter === 'all' || s.classId === selectedClassFilter
+                    );
+                    const isStudentViewOpen = Boolean(asg.allowStudentViewScore);
+                    const isShownInStudentList = appState.visibility?.showAssignmentsToStudent?.[asg.id] !== false;
+                    const submittedStudentsList = targetStudents.filter((s) => asg.submissions?.[s.id]?.submitted);
+
+                    return `
+                  <div class="rounded-3xl border border-purple-200 p-4 sm:p-5 space-y-4 bg-purple-50/20">
+                    ${
+                      submittedStudentsList.length > 0
+                        ? `
+                      <div class="p-3 rounded-2xl bg-rose-600 text-white text-xs flex flex-wrap items-center justify-between gap-2 shadow-sm">
+                        <div class="font-bold">
+                          แจ้งเตือนสีแดง: มีนักเรียนส่งงาน "${escapeHtml(asg.title)}" แล้ว ${submittedStudentsList.length} คน
+                        </div>
+                        <div class="text-[11px] text-rose-100">
+                          ${submittedStudentsList
+                            .map((s) => `${escapeHtml(s.fullName || s.firstName)} (${escapeHtml(getStudentClassLabel(s))})`)
+                            .join(' • ')}
+                        </div>
+                      </div>
+                    `
+                        : ''
+                    }
+                    ${
+                      Array.isArray(asg.samplePhotos) && asg.samplePhotos.length > 0
+                        ? `
+                      <div class="p-3 rounded-2xl bg-white border border-purple-100 space-y-2">
+                        <div class="text-xs font-bold text-purple-950">รูปตัวอย่างงานที่แนบไว้ (${asg.samplePhotos.length} รูป):</div>
+                        <div class="flex flex-wrap gap-2">
+                          ${asg.samplePhotos
+                            .map(
+                              (sp, idx) => `
+                            <button type="button" onclick="openSamplePhotoPreviewModal('${escapeHtml(asg.id)}', ${idx})" class="w-16 h-16 rounded-xl overflow-hidden border border-purple-200 hover:ring-2 hover:ring-purple-400 cursor-pointer shrink-0">
+                              <img src="${escapeHtml(sp)}" alt="ตัวอย่างงาน ${idx + 1}" class="w-full h-full object-cover" />
+                            </button>
+                          `
+                            )
+                            .join('')}
+                        </div>
+                      </div>
+                    `
+                        : ''
+                    }
+                    <div class="flex flex-wrap items-start justify-between gap-3">
+                      <div class="space-y-1">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <h4 class="text-base font-bold text-purple-950">${escapeHtml(asg.title)}</h4>
+                          <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-100 text-purple-900">
+                            หมวด: ${escapeHtml(getScoreCategoryLabel(asg.scoreCategory))}
+                          </span>
+                          <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">
+                            เต็ม ${escapeHtml(maxScore)} คะแนน
+                          </span>
+                          <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-100 text-indigo-800">
+                            ห้องที่สั่ง: ${
+                              !asg.classId || asg.classId === 'all'
+                                ? 'ทุกห้องเรียน'
+                                : escapeHtml(getClassById(asg.classId)?.name || 'ห้องที่เลือก')
+                            }
+                          </span>
+                        </div>
+                        <p class="text-xs text-slate-600">${escapeHtml(asg.description || '')}</p>
+                      </div>
+
+                      <div class="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onclick="toggleAssignmentStudentScoreView('${escapeHtml(asg.id)}')"
+                          class="px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer ${
+                            isStudentViewOpen
+                              ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                              : 'bg-slate-200 hover:bg-slate-300 text-slate-800'
+                          }"
+                        >
+                          ${isStudentViewOpen ? 'เปิดให้นักเรียนดูคะแนนแล้ว' : 'ปิดการดูคะแนนของนักเรียน'}
+                        </button>
+                        <button
+                          type="button"
+                          onclick="toggleAssignmentVisibility('${escapeHtml(asg.id)}')"
+                          class="px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer ${
+                            isShownInStudentList
+                              ? 'bg-purple-100 hover:bg-purple-200 text-purple-900'
+                              : 'bg-rose-100 hover:bg-rose-200 text-rose-800'
+                          }"
+                        >
+                          ${isShownInStudentList ? 'แสดงงานในหน้านักเรียน' : 'ซ่อนงานในหน้านักเรียน'}
+                        </button>
+                        <button
+                          type="button"
+                          onclick="deleteAssignment('${escapeHtml(asg.id)}')"
+                          class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer"
+                        >
+                          ลบงาน
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div class="flex items-center gap-2">
+                        <label class="text-xs font-semibold text-purple-900">กรองรายชื่อตรวจ:</label>
+                        <select onchange="changeClassFilter(this.value)" class="px-2.5 py-1 rounded-xl border border-purple-200 text-xs bg-white">
+                          ${classFilterOptions}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="p-3 rounded-2xl bg-white border border-purple-100 space-y-2">
+                      <div class="text-xs font-bold text-purple-950">สถานะเปิด-ปิดรับส่งใบงานแยกแต่ละห้องเรียน (กดเพื่อสลับเปิด/ปิด):</div>
+                      <div class="flex flex-wrap gap-2">
+                        ${(appState.classes || [])
+                          .filter((c) => !asg.classId || asg.classId === 'all' || asg.classId === c.id)
+                          .map((c) => {
+                            const isClosed = isAssignmentClosedForClass(asg, c.id);
+                            return `
+                              <button
+                                type="button"
+                                onclick="toggleAssignmentClassSubmission('${escapeHtml(asg.id)}', '${escapeHtml(c.id)}')"
+                                class="px-3 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer ${
+                                  isClosed
+                                    ? 'bg-rose-600 text-white border-rose-700 hover:bg-rose-700'
+                                    : 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100'
+                                }"
+                              >
+                                ${escapeHtml(c.name || `${c.gradeLevel}/${c.room}`)}: ${isClosed ? 'ปิดรับใบงานแล้ว' : 'เปิดรับใบงานอยู่'}
+                              </button>
+                            `;
+                          })
+                          .join('')}
+                      </div>
+                    </div>
+
+                    <div class="overflow-x-auto bg-white rounded-2xl border border-purple-100">
+                      <table class="w-full text-xs text-left border-collapse">
+                        <thead>
+                          <tr class="border-b border-purple-100 bg-purple-50/60 text-purple-900">
+                            <th class="py-2 px-2.5">ห้อง/ชั้น</th>
+                            <th class="py-2 px-2.5">เลขที่</th>
+                            <th class="py-2 px-2.5">ชื่อ-นามสกุล</th>
+                            <th class="py-2 px-2.5">สถานะ / วันเวลาที่ส่ง</th>
+                            <th class="py-2 px-2.5">รูปที่ส่ง (สูงสุด 5)</th>
+                            <th class="py-2 px-2.5 text-right">คะแนน (เต็ม ${escapeHtml(maxScore)})</th>
+                            <th class="py-2 px-2.5">ความคิดเห็นเมื่อตรวจแล้ว</th>
+                            <th class="py-2 px-2.5 text-right">รวมใน${escapeHtml(getScoreCategoryLabel(asg.scoreCategory))}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          ${
+                            targetStudents
+                              .map((stu) => {
+                                const sub = (asg.submissions && asg.submissions[stu.id]) || {};
+                                const curScore =
+                                  sub.score !== undefined && sub.score !== '' ? Number(sub.score) : '';
+                                const bd = computeStudentCategoryBreakdown(stu);
+                                const catEarned = bd.earnedByCat[asg.scoreCategory || 'midterm_collect'] ?? 0;
+                                const photos = Array.isArray(sub.photos) ? sub.photos.slice(0, 5) : [];
+
+                                const reviewStatusHtml = sub.graded
+                                  ? '<span class="px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-semibold">ตรวจงานแล้ว</span>'
+                                  : sub.submitted
+                                    ? '<span class="px-2.5 py-0.5 rounded-full bg-rose-600 text-white font-bold">ส่งงานแล้ว (รอตรวจ)</span>'
+                                    : '<span class="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 font-semibold">ค้างส่ง</span>';
+
+                                const submittedTimeHtml =
+                                  sub.submitted && sub.submittedAt
+                                    ? `<div class="text-[11px] text-slate-500 mt-0.5">ส่ง: ${escapeHtml(formatThaiDateTime(sub.submittedAt))}</div>`
+                                    : '';
+
+                                const photoThumbnailsHtml =
+                                  photos.length > 0
+                                    ? `<div class="flex flex-wrap gap-1">
+                                        ${photos
+                                          .map(
+                                            (p, idx) => `
+                                          <button type="button" onclick="openPhotoPreviewModal('${escapeHtml(asg.id)}', '${escapeHtml(stu.id)}', ${idx})" class="w-9 h-9 rounded-lg overflow-hidden border border-purple-200 hover:ring-2 hover:ring-purple-400 cursor-pointer shrink-0">
+                                            <img src="${escapeHtml(p)}" alt="รูปที่ ${idx + 1}" class="w-full h-full object-cover" />
+                                          </button>
+                                        `
+                                          )
+                                          .join('')}
+                                      </div>`
+                                    : '<span class="text-slate-400">-</span>';
+
+                                return `
+                              <tr class="border-b border-slate-100 hover:bg-purple-50/20">
+                                <td class="py-2 px-2.5 font-medium text-purple-900 whitespace-nowrap">${escapeHtml(getStudentClassLabel(stu))}</td>
+                                <td class="py-2 px-2.5 whitespace-nowrap">${escapeHtml(stu.rollNumber || '-')}</td>
+                                <td class="py-2 px-2.5 font-medium whitespace-nowrap">${escapeHtml(stu.fullName || stu.firstName)}</td>
+                                <td class="py-2 px-2.5 whitespace-nowrap">${reviewStatusHtml}${submittedTimeHtml}</td>
+                                <td class="py-2 px-2.5">${photoThumbnailsHtml}</td>
+                                <td class="py-2 px-2.5 text-right whitespace-nowrap">
+                                  <span class="font-bold text-purple-950">${curScore !== '' ? escapeHtml(curScore) : '-'}</span>
+                                  <span class="text-slate-400"> / ${escapeHtml(maxScore)}</span>
+                                </td>
+                                <td class="py-2 px-2.5 max-w-[220px] truncate" title="${escapeHtml(sub.feedback || '')}">
+                                  ${sub.feedback ? escapeHtml(sub.feedback) : '<span class="text-slate-400">-</span>'}
+                                </td>
+                                <td class="py-2 px-2.5 text-right whitespace-nowrap space-x-1">
+                                  <span class="font-bold text-purple-950 mr-1">${escapeHtml(catEarned)}/${escapeHtml(bd.maxByCat[asg.scoreCategory || 'midterm_collect'])}</span>
+                                  <button
+                                    type="button"
+                                    onclick="openGradeStudentModal('${escapeHtml(asg.id)}', '${escapeHtml(stu.id)}')"
+                                    class="px-2.5 py-1 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer"
+                                  >
+                                    ${sub.graded ? 'แก้ไขตรวจ' : 'ตรวจ / กรอก'}
+                                  </button>
+                                </td>
+                              </tr>
+                            `;
+                              })
+                              .join('') ||
+                            '<tr><td colspan="8" class="py-3 text-center text-slate-400">ไม่พบนักเรียนในห้องที่เลือก</td></tr>'
+                          }
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                `;
+                  })()
+                : ''
+            }
+            `
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    function toggleAllSubmittedQueue() {
+      showAllSubmittedQueue = !showAllSubmittedQueue;
+      renderAll();
+    }
+
+    function selectAssignmentTab(assignmentId) {
+      activeAssignmentId = assignmentId;
+      renderAll();
+    }
+
+    function openGradeStudentModal(assignmentId, studentId) {
+      const asg = (appState.assignments || []).find((a) => a.id === assignmentId);
+      const stu = (appState.students || []).find((s) => s.id === studentId);
+      if (!asg || !stu) return;
+
+      const sub = (asg.submissions && asg.submissions[studentId]) || {};
+      const maxScore = Number(asg.maxScore ?? 10);
+      const curScore = sub.score !== undefined && sub.score !== '' ? Number(sub.score) : '';
+      const photos = Array.isArray(sub.photos) ? sub.photos.slice(0, 5) : [];
+
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <h3 class="text-base font-bold text-purple-950">ตรวจงานและให้คะแนน</h3>
+              <p class="text-xs text-slate-600">
+                ${escapeHtml(asg.title)} • <b>${escapeHtml(stu.fullName || stu.firstName)}</b> (${escapeHtml(getStudentClassLabel(stu))} เลขที่ ${escapeHtml(stu.rollNumber || '-')})
+              </p>
+            </div>
+            <button type="button" onclick="closeModal()" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">✕</button>
+          </div>
+
+          <div class="p-3 rounded-2xl bg-purple-50/60 border border-purple-100 text-xs space-y-1.5">
+            <div>
+              <b>สถานะการส่ง:</b>
+              ${sub.submitted ? 'ส่งงานแล้ว' : 'ยังไม่ส่งงาน'}
+              ${sub.submittedAt ? ` (${escapeHtml(formatThaiDateTime(sub.submittedAt))})` : ''}
+            </div>
+            ${sub.note ? `<div><b>หมายเหตุจากนักเรียน:</b> ${escapeHtml(sub.note)}</div>` : ''}
+            ${
+              photos.length > 0
+                ? `<div class="flex flex-wrap gap-2 pt-1">
+                    ${photos
+                      .map(
+                        (p, idx) => `
+                      <button type="button" onclick="openPhotoPreviewModal('${escapeHtml(asg.id)}', '${escapeHtml(stu.id)}', ${idx})" class="w-14 h-14 rounded-xl overflow-hidden border border-purple-200 hover:ring-2 hover:ring-purple-400 cursor-pointer">
+                        <img src="${escapeHtml(p)}" alt="รูปที่ ${idx + 1}" class="w-full h-full object-cover" />
+                      </button>
+                    `
+                      )
+                      .join('')}
+                  </div>`
+                : '<div class="text-slate-400">ไม่มีรูปแนบ</div>'
+            }
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-purple-900 mb-1">คะแนนที่ได้ (เต็ม ${escapeHtml(maxScore)})</label>
+              <input
+                id="modalGradeScoreInput"
+                type="number"
+                min="0"
+                max="${escapeHtml(maxScore)}"
+                step="0.5"
+                value="${escapeHtml(curScore)}"
+                class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm font-semibold"
+              />
+            </div>
+            <div class="sm:col-span-2">
+              <label class="block text-xs font-semibold text-purple-900 mb-1">ความคิดเห็นเมื่อตรวจแล้ว</label>
+              <input
+                id="modalGradeFeedbackInput"
+                type="text"
+                placeholder="พิมพ์ความคิดเห็นหรือคำแนะนำให้นักเรียน"
+                value="${escapeHtml(sub.feedback || '')}"
+                class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm"
+              />
+            </div>
+          </div>
+
+          <div class="flex justify-end gap-2 pt-1">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-semibold cursor-pointer">ยกเลิก</button>
+            <button type="button" onclick="saveGradeFromModal('${escapeHtml(asg.id)}', '${escapeHtml(stu.id)}')" class="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer">
+              บันทึกผลตรวจ
+            </button>
+          </div>
+        </div>
+      `);
+    }
+
+    function saveGradeFromModal(assignmentId, studentId) {
+      const scoreRaw = document.getElementById('modalGradeScoreInput')?.value ?? '';
+      const feedbackRaw = document.getElementById('modalGradeFeedbackInput')?.value ?? '';
+      gradeAssignmentSubmission(assignmentId, studentId, scoreRaw, feedbackRaw);
+      closeModal();
+      showToast('บันทึกผลตรวจและความคิดเห็นเรียบร้อยแล้ว', 'success');
+    }
+
+    function openCreateAssignmentModal() {
+      draftAssignmentSamplePhotos = [];
+      const classOpts = [
+        `<option value="all">ทุกห้องเรียน</option>`,
+        ...(appState.classes || []).map(
+          (c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name || `${c.gradeLevel}/${c.room}`)}</option>`
+        ),
+      ].join('');
+
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-purple-950">สร้างใบงาน / มอบหมายงานใหม่</h3>
+            <button type="button" onclick="closeModal()" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">✕</button>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-purple-900 mb-1">ชื่องาน / ใบงาน</label>
+            <input id="newAsgTitle" type="text" placeholder="เช่น ใบงานที่ 2 การเขียนผังงาน" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-purple-900 mb-1">หมวดคะแนนที่เชื่อม</label>
+              <select id="newAsgCategory" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm bg-white">
+                <option value="midterm_collect">คะแนนเก็บกลางภาค</option>
+                <option value="final_collect">คะแนนเก็บปลายภาค</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-purple-900 mb-1">คะแนนเต็มของงาน</label>
+              <input id="newAsgMaxScore" type="number" min="1" max="100" value="10" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-purple-900 mb-1">สั่งงานเฉพาะห้อง / ทุกห้อง</label>
+              <select id="newAsgClassId" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm bg-white">
+                ${classOpts}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-purple-900 mb-1">รายละเอียดคำสั่ง</label>
+            <textarea id="newAsgDesc" rows="3" placeholder="คำอธิบายงานหรือเงื่อนไขการส่งงาน" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm"></textarea>
+          </div>
+          <div id="draftSamplePhotosSection" class="p-3 rounded-2xl bg-purple-50/60 border border-purple-100 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <label class="text-xs font-semibold text-purple-900">แนบรูปตัวอย่างงาน (สูงสุด 5 รูป — ระบบย่อไฟล์อัตโนมัติ)</label>
+              <span id="draftSamplePhotosCount" class="text-xs font-semibold text-purple-700">แนบแล้ว 0/5 รูป</span>
+            </div>
+            <input
+              type="file"
+              accept="image/*"
+              multiple
+              onchange="handleCreateAssignmentSamplePhotos(event)"
+              class="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-purple-700 file:text-white hover:file:bg-purple-800 cursor-pointer"
+            />
+            <div id="draftSamplePhotosPreview" class="flex flex-wrap gap-2"></div>
+          </div>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-semibold cursor-pointer">ยกเลิก</button>
+            <button type="button" onclick="saveNewAssignment()" class="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer">บันทึกใบงาน</button>
+          </div>
+        </div>
+      `);
+    }
+
+    function renderDraftSamplePhotosPreview() {
+      const countEl = document.getElementById('draftSamplePhotosCount');
+      const previewEl = document.getElementById('draftSamplePhotosPreview');
+      if (countEl) {
+        countEl.textContent = `แนบแล้ว ${draftAssignmentSamplePhotos.length}/5 รูป`;
+      }
+      if (previewEl) {
+        previewEl.innerHTML = draftAssignmentSamplePhotos
+          .map(
+            (src, idx) => `
+          <div class="relative w-16 h-16 rounded-xl overflow-hidden border border-purple-200 bg-white">
+            <img src="${escapeHtml(src)}" alt="ตัวอย่างงาน ${idx + 1}" class="w-full h-full object-cover" />
+            <button
+              type="button"
+              onclick="removeDraftSamplePhoto(${idx})"
+              class="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center cursor-pointer"
+            >✕</button>
+          </div>
+        `
+          )
+          .join('');
+      }
+    }
+
+    async function handleCreateAssignmentSamplePhotos(event) {
+      const files = Array.from(event.target.files || []);
+      if (files.length === 0) return;
+
+      const availableSlots = 5 - draftAssignmentSamplePhotos.length;
+      if (availableSlots <= 0) {
+        showToast('แนบรูปตัวอย่างได้สูงสุด 5 รูปต่อใบงาน', 'warning');
+        event.target.value = '';
+        return;
+      }
+
+      const selected = files.slice(0, availableSlots);
+      if (files.length > availableSlots) {
+        showToast(`เลือกได้เพิ่มอีก ${availableSlots} รูป (จำกัดสูงสุด 5 รูป)`, 'info');
+      }
+
+      try {
+        for (const f of selected) {
+          const compressedDataUrl = await compressImageFile(f);
+          draftAssignmentSamplePhotos.push(compressedDataUrl);
+        }
+        renderDraftSamplePhotosPreview();
+        showToast('ย่อและแนบรูปตัวอย่างงานเรียบร้อยแล้ว', 'success');
+      } catch (err) {
+        console.error('เกิดข้อผิดพลาดในการย่อรูปตัวอย่าง:', err);
+        showToast('ไม่สามารถประมวลผลรูปตัวอย่างได้', 'error');
+      }
+      event.target.value = '';
+    }
+
+    function removeDraftSamplePhoto(index) {
+      draftAssignmentSamplePhotos.splice(index, 1);
+      renderDraftSamplePhotosPreview();
+    }
+
+    function openSamplePhotoPreviewModal(assignmentId, photoIndex) {
+      const asg = (appState.assignments || []).find((a) => a.id === assignmentId);
+      const photos = asg?.samplePhotos || [];
+      const src = photos[photoIndex];
+      if (!src) return;
+
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-purple-950">
+              รูปตัวอย่างงาน (${photoIndex + 1}/${photos.length}) — ${escapeHtml(asg?.title || '')}
+            </h3>
+            <button type="button" onclick="closeModal()" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">✕</button>
+          </div>
+          <div class="rounded-2xl overflow-hidden border border-purple-200 bg-slate-900 flex items-center justify-center">
+            <img src="${escapeHtml(src)}" alt="รูปตัวอย่างงาน" class="max-h-[65vh] w-auto object-contain" />
+          </div>
+        </div>
+      `);
+    }
+
+    function saveNewAssignment() {
+      const title = (document.getElementById('newAsgTitle')?.value || '').trim();
+      const scoreCategory = document.getElementById('newAsgCategory')?.value || 'midterm_collect';
+      const maxScore = Math.max(1, Number(document.getElementById('newAsgMaxScore')?.value || 10));
+      const classId = document.getElementById('newAsgClassId')?.value || 'all';
+      const description = (document.getElementById('newAsgDesc')?.value || '').trim();
+
+      if (!title) {
+        showToast('กรุณากรอกชื่องาน', 'warning');
+        return;
+      }
+
+      const id = `asg-${Date.now()}`;
+      appState.assignments.push({
+        id,
+        title,
+        description,
+        samplePhotos: draftAssignmentSamplePhotos.slice(0, 5),
+        category: scoreCategory,
+        scoreCategory,
+        maxScore,
+        classId,
+        allowStudentViewScore: false,
+        submissions: {},
+      });
+      draftAssignmentSamplePhotos = [];
+      appState.visibility.showAssignmentsToStudent[id] = true;
+      activeAssignmentId = id;
+
+      saveState();
+      closeModal();
+      renderAll();
+      showToast('สร้างใบงานเรียบร้อยแล้ว', 'success');
+    }
+
+    function gradeAssignmentSubmission(assignmentId, studentId, scoreArg, feedbackArg) {
+      const asg = (appState.assignments || []).find((a) => a.id === assignmentId);
+      if (!asg) return;
+      if (!asg.submissions) asg.submissions = {};
+      if (!asg.submissions[studentId]) {
+        asg.submissions[studentId] = {
+          submitted: false,
+          submittedAt: '',
+          note: '',
+          photos: [],
+          score: '',
+          feedback: '',
+          graded: false,
+        };
+      }
+
+      const sub = asg.submissions[studentId];
+      const maxScore = Number(asg.maxScore ?? 10);
+
+      if (scoreArg !== null && scoreArg !== undefined) {
+        if (scoreArg === '') {
+          sub.score = '';
+        } else {
+          let num = Number(scoreArg);
+          if (Number.isNaN(num)) {
+            showToast('กรุณากรอกคะแนนเป็นตัวเลข', 'warning');
+            renderAll();
+            return;
+          }
+          if (num < 0) num = 0;
+          if (num > maxScore) {
+            showToast(`ห้ามกรอกคะแนนเกินคะแนนเต็ม (${maxScore} คะแนน) ระบบปรับเป็น ${maxScore}`, 'warning');
+            num = maxScore;
+          }
+          sub.score = num;
+          sub.graded = true;
+        }
+      }
+
+      if (feedbackArg !== null && feedbackArg !== undefined) {
+        sub.feedback = String(feedbackArg);
+        sub.graded = true;
+      }
+
+      saveState();
+      renderAll();
+    }
+
+    function toggleAssignmentStudentScoreView(assignmentId) {
+      const asg = (appState.assignments || []).find((a) => a.id === assignmentId);
+      if (!asg) return;
+      asg.allowStudentViewScore = !Boolean(asg.allowStudentViewScore);
+      saveState();
+      renderAll();
+      showToast(
+        asg.allowStudentViewScore
+          ? 'เปิดให้นักเรียนดูคะแนนงานนี้แล้ว'
+          : 'ปิดการดูคะแนนงานนี้ของนักเรียนแล้ว',
+        'info'
+      );
+    }
+
+    function toggleAssignmentVisibility(assignmentId) {
+      if (!appState.visibility.showAssignmentsToStudent) {
+        appState.visibility.showAssignmentsToStudent = {};
+      }
+      const cur = appState.visibility.showAssignmentsToStudent[assignmentId] !== false;
+      appState.visibility.showAssignmentsToStudent[assignmentId] = !cur;
+      saveState();
+      renderAll();
+    }
+
+    function deleteAssignment(assignmentId) {
+      const asg = (appState.assignments || []).find((a) => a.id === assignmentId);
+      if (!asg) return;
+      openConfirmModal('ยืนยันการลบใบงาน', `ต้องการลบใบงาน "${asg.title}" ใช่หรือไม่?`, () => {
+        appState.assignments = appState.assignments.filter((a) => a.id !== assignmentId);
+        saveState();
+        renderAll();
+        showToast('ลบใบงานเรียบร้อยแล้ว', 'info');
+      });
+    }
+
+    function openPhotoPreviewModal(assignmentId, studentId, photoIndex) {
+      const asg = (appState.assignments || []).find((a) => a.id === assignmentId);
+      const stu = (appState.students || []).find((s) => s.id === studentId);
+      const photos = asg?.submissions?.[studentId]?.photos || [];
+      const src = photos[photoIndex];
+      if (!src) return;
+
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-purple-950">
+              รูปที่ส่ง (${photoIndex + 1}/${photos.length}) — ${escapeHtml(stu?.fullName || '')}
+            </h3>
+            <button type="button" onclick="closeModal()" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">✕</button>
+          </div>
+          <div class="rounded-2xl overflow-hidden border border-purple-200 bg-slate-900 flex items-center justify-center">
+            <img src="${escapeHtml(src)}" alt="รูปใบงาน" class="max-h-[65vh] w-auto object-contain" />
+          </div>
+        </div>
+      `);
+    }
+
+    function renderScoresTab(panel) {
+      const students = getSortedStudents(selectedClassFilter);
+      const gradeCols = appState.gradeColumns || [];
+      const assignments = appState.assignments || [];
+      const vis = appState.visibility || {};
+
+      const classFilterOptions = [
+        `<option value="all" ${selectedClassFilter === 'all' ? 'selected' : ''}>ทุกห้องเรียน</option>`,
+        ...(appState.classes || []).map(
+          (c) =>
+            `<option value="${escapeHtml(c.id)}" ${selectedClassFilter === c.id ? 'selected' : ''}>${escapeHtml(c.name || `${c.gradeLevel}/${c.room}`)}</option>`
+        ),
+      ].join('');
+
+      panel.innerHTML = `
+        <div class="space-y-4">
+          <div class="bg-white rounded-3xl border border-purple-200 p-5 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 class="text-base font-bold text-purple-950">คะแนนรวมและจัดการช่องคะแนน</h3>
+                <p class="text-xs text-slate-500">คุมการเปิด/ปิดการแสดงคะแนนให้นักเรียนเห็น และส่งออกไฟล์ Excel ได้ทันที</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="openAddGradeColumnModal()" class="px-3.5 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer">
+                  + เพิ่มช่องคะแนนเก็บย่อย
+                </button>
+                <button type="button" onclick="exportScoresToExcel()" class="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer">
+                  ส่งออก Excel (.xls)
+                </button>
+              </div>
+            </div>
+
+            <div class="p-3.5 rounded-2xl bg-purple-50/70 border border-purple-200 space-y-2.5">
+              <div class="text-xs font-bold text-purple-950">การแสดงผลคะแนนฝั่งนักเรียน:</div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onclick="toggleTotalScoreVisibility()"
+                  class="px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer ${
+                    vis.showTotalScoreToStudent !== false
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-200 text-slate-800'
+                  }"
+                >
+                  คะแนนรวม: ${vis.showTotalScoreToStudent !== false ? 'เปิดให้นักเรียนเห็น' : 'ซ่อนจากนักเรียน'}
+                </button>
+
+                ${SCORE_CATEGORIES.map((cat) => {
+                  const shown = vis.showCategoryScoresToStudent?.[cat.key] !== false;
+                  return `
+                    <button
+                      type="button"
+                      onclick="toggleCategoryVisibility('${cat.key}')"
+                      class="px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer ${
+                        shown ? 'bg-purple-700 text-white' : 'bg-white border border-purple-200 text-slate-600'
+                      }"
+                    >
+                      ${cat.label}: ${shown ? 'เปิดดู' : 'ซ่อน'}
+                    </button>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <label class="text-xs font-semibold text-purple-900">กรองห้อง:</label>
+                <select onchange="changeClassFilter(this.value)" class="px-3 py-1.5 rounded-xl border border-purple-200 text-xs sm:text-sm bg-white">
+                  ${classFilterOptions}
+                </select>
+              </div>
+            </div>
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr class="border-b border-purple-200 bg-purple-50 text-purple-950">
+                    <th class="py-2.5 px-2.5 sticky left-0 bg-purple-50 z-10">ห้อง/ชั้น</th>
+                    <th class="py-2.5 px-2.5">เลขที่</th>
+                    <th class="py-2.5 px-2.5">ชื่อ-นามสกุล</th>
+                    ${gradeCols
+                      .map((col) => {
+                        const colVisible = vis.showGradeColumnsToStudent?.[col.id] !== false;
+                        return `
+                      <th class="py-2.5 px-2.5 min-w-[140px]">
+                        <div class="flex items-center justify-between gap-1">
+                          <span class="truncate" title="${escapeHtml(col.title)}">${escapeHtml(col.title)} (${escapeHtml(col.maxScore)})</span>
+                          <button type="button" onclick="deleteGradeColumn('${escapeHtml(col.id)}')" class="text-rose-600 hover:text-rose-800 font-bold px-1 cursor-pointer" title="ลบช่องคะแนน">✕</button>
+                        </div>
+                        <div class="text-[10px] text-purple-700 font-normal">${escapeHtml(getScoreCategoryLabel(col.category))}</div>
+                        <button type="button" onclick="toggleGradeColumnVisibility('${escapeHtml(col.id)}')" class="mt-1 px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
+                          colVisible ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                        }">
+                          ${colVisible ? 'นักเรียนเห็น' : 'ซ่อนนักเรียน'}
+                        </button>
+                      </th>
+                    `;
+                      })
+                      .join('')}
+                    ${assignments
+                      .map(
+                        (asg) => `
+                      <th class="py-2.5 px-2.5 min-w-[120px] bg-indigo-50/50">
+                        <div class="truncate" title="${escapeHtml(asg.title)}">${escapeHtml(asg.title)}</div>
+                        <div class="text-[10px] text-indigo-700 font-normal">งาน (${escapeHtml(asg.maxScore)} คะแนน)</div>
+                      </th>
+                    `
+                      )
+                      .join('')}
+                    ${SCORE_CATEGORIES.map(
+                      (cat) => `
+                      <th class="py-2.5 px-2.5 text-right min-w-[115px]">
+                        ${cat.label}<br/>
+                        <span class="text-[10px] font-normal text-slate-500">(เต็ม ${escapeHtml(appState.categoryMaxScores?.[cat.key] ?? cat.defaultMax)})</span>
+                      </th>
+                    `
+                    ).join('')}
+                    <th class="py-2.5 px-3 text-right font-bold text-purple-950 bg-purple-100/70">คะแนนรวม</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${
+                    students
+                      .map((stu) => {
+                        const bd = computeStudentCategoryBreakdown(stu);
+                        return `
+                      <tr class="border-b border-slate-100 hover:bg-purple-50/20">
+                        <td class="py-2 px-2.5 font-semibold text-purple-900 whitespace-nowrap sticky left-0 bg-white">${escapeHtml(getStudentClassLabel(stu))}</td>
+                        <td class="py-2 px-2.5 whitespace-nowrap">${escapeHtml(stu.rollNumber || '-')}</td>
+                        <td class="py-2 px-2.5 font-medium whitespace-nowrap">${escapeHtml(stu.fullName || stu.firstName)}</td>
+                        ${gradeCols
+                          .map((col) => {
+                            const val = appState.scores?.[stu.id]?.[col.id] ?? '';
+                            return `
+                            <td class="py-2 px-2.5">
+                              <input
+                                type="number"
+                                min="0"
+                                max="${escapeHtml(col.maxScore)}"
+                                step="0.5"
+                                value="${escapeHtml(val)}"
+                                onchange="updateColumnScore('${escapeHtml(stu.id)}', '${escapeHtml(col.id)}', this.value)"
+                                class="w-20 px-2 py-1 rounded-lg border border-purple-200 text-right"
+                              />
+                            </td>
+                          `;
+                          })
+                          .join('')}
+                        ${assignments
+                          .map((asg) => {
+                            const sub = asg.submissions?.[stu.id];
+                            const sc = sub?.score !== undefined && sub?.score !== '' ? sub.score : '-';
+                            return `<td class="py-2 px-2.5 text-center font-medium text-indigo-900">${escapeHtml(sc)}</td>`;
+                          })
+                          .join('')}
+                        ${SCORE_CATEGORIES.map((cat) => {
+                          const directVal = appState.directCategoryScores?.[stu.id]?.[cat.key] ?? '';
+                          const earned = bd.earnedByCat[cat.key] ?? 0;
+                          const cap = bd.maxByCat[cat.key] ?? cat.defaultMax;
+                          return `
+                            <td class="py-2 px-2.5 text-right whitespace-nowrap">
+                              <div class="font-bold text-purple-950">${escapeHtml(earned)} / ${escapeHtml(cap)}</div>
+                              <input
+                                type="number"
+                                min="0"
+                                max="${escapeHtml(cap)}"
+                                step="0.5"
+                                placeholder="กรอกตรง"
+                                value="${escapeHtml(directVal)}"
+                                onchange="updateDirectCategoryScore('${escapeHtml(stu.id)}', '${cat.key}', this.value)"
+                                class="mt-1 w-20 px-1.5 py-0.5 rounded border border-slate-200 text-[11px] text-right"
+                              />
+                            </td>
+                          `;
+                        }).join('')}
+                        <td class="py-2 px-3 text-right font-bold text-sm text-purple-950 bg-purple-50/70 whitespace-nowrap">
+                          ${escapeHtml(bd.totalEarned)} / ${escapeHtml(bd.totalMax)}
+                        </td>
+                      </tr>
+                    `;
+                      })
+                      .join('') ||
+                    '<tr><td colspan="10" class="py-4 text-center text-slate-400">ไม่พบข้อมูลนักเรียน</td></tr>'
+                  }
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function openAddGradeColumnModal() {
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-purple-950">เพิ่มช่องคะแนนเก็บย่อย</h3>
+            <button type="button" onclick="closeModal()" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">✕</button>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-purple-900 mb-1">ชื่อช่องคะแนน</label>
+            <input id="newColTitle" type="text" placeholder="เช่น แบบทดสอบย่อยครั้งที่ 1" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-purple-900 mb-1">หมวดคะแนน</label>
+              <select id="newColCategory" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm bg-white">
+                ${SCORE_CATEGORIES.map((c) => `<option value="${c.key}">${c.label}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-purple-900 mb-1">คะแนนเต็มของช่องนี้</label>
+              <input id="newColMax" type="number" min="1" max="100" value="10" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+            </div>
+          </div>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-semibold cursor-pointer">ยกเลิก</button>
+            <button type="button" onclick="saveNewGradeColumn()" class="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer">เพิ่มช่องคะแนน</button>
+          </div>
+        </div>
+      `);
+    }
+
+    function saveNewGradeColumn() {
+      const title = (document.getElementById('newColTitle')?.value || '').trim();
+      const category = document.getElementById('newColCategory')?.value || 'midterm_collect';
+      const maxScore = Math.max(1, Number(document.getElementById('newColMax')?.value || 10));
+      if (!title) {
+        showToast('กรุณากรอกชื่อช่องคะแนน', 'warning');
+        return;
+      }
+      const id = `col-${Date.now()}`;
+      appState.gradeColumns.push({ id, title, category, maxScore });
+      appState.visibility.showGradeColumnsToStudent[id] = true;
+      saveState();
+      closeModal();
+      renderAll();
+      showToast('เพิ่มช่องคะแนนเรียบร้อยแล้ว', 'success');
+    }
+
+    function deleteGradeColumn(colId) {
+      const col = (appState.gradeColumns || []).find((c) => c.id === colId);
+      if (!col) return;
+      openConfirmModal('ยืนยันการลบช่องคะแนน', `ต้องการลบช่องคะแนน "${col.title}" ใช่หรือไม่?`, () => {
+        appState.gradeColumns = appState.gradeColumns.filter((c) => c.id !== colId);
+        Object.keys(appState.scores || {}).forEach((stuId) => {
+          if (appState.scores[stuId] && colId in appState.scores[stuId]) {
+            delete appState.scores[stuId][colId];
+          }
+        });
+        saveState();
+        renderAll();
+        showToast('ลบช่องคะแนนเรียบร้อยแล้ว', 'info');
+      });
+    }
+
+    function updateColumnScore(studentId, colId, rawVal) {
+      const col = (appState.gradeColumns || []).find((c) => c.id === colId);
+      if (!col) return;
+      if (!appState.scores[studentId]) appState.scores[studentId] = {};
+
+      if (rawVal === '') {
+        delete appState.scores[studentId][colId];
+      } else {
+        let num = Number(rawVal);
+        if (Number.isNaN(num)) {
+          showToast('กรุณากรอกคะแนนเป็นตัวเลข', 'warning');
+          renderAll();
+          return;
+        }
+        const maxVal = Number(col.maxScore ?? 10);
+        if (num < 0) num = 0;
+        if (num > maxVal) {
+          showToast(`ห้ามกรอกเกินคะแนนเต็ม (${maxVal}) ระบบปรับเป็น ${maxVal}`, 'warning');
+          num = maxVal;
+        }
+        appState.scores[studentId][colId] = num;
+      }
+
+      saveState();
+      renderAll();
+    }
+
+    function updateDirectCategoryScore(studentId, catKey, rawVal) {
+      const maxVal = Number(appState.categoryMaxScores?.[catKey] ?? 20);
+      if (!appState.directCategoryScores[studentId]) appState.directCategoryScores[studentId] = {};
+
+      if (rawVal === '') {
+        delete appState.directCategoryScores[studentId][catKey];
+      } else {
+        let num = Number(rawVal);
+        if (Number.isNaN(num)) {
+          showToast('กรุณากรอกคะแนนเป็นตัวเลข', 'warning');
+          renderAll();
+          return;
+        }
+        if (num < 0) num = 0;
+        if (num > maxVal) {
+          showToast(`ห้ามกรอกเกินคะแนนเต็มของหมวด (${maxVal}) ระบบปรับเป็น ${maxVal}`, 'warning');
+          num = maxVal;
+        }
+        appState.directCategoryScores[studentId][catKey] = num;
+      }
+
+      saveState();
+      renderAll();
+    }
+
+    function toggleTotalScoreVisibility() {
+      appState.visibility.showTotalScoreToStudent = appState.visibility.showTotalScoreToStudent === false;
+      saveState();
+      renderAll();
+    }
+
+    function toggleCategoryVisibility(catKey) {
+      if (!appState.visibility.showCategoryScoresToStudent) {
+        appState.visibility.showCategoryScoresToStudent = {};
+      }
+      const cur = appState.visibility.showCategoryScoresToStudent[catKey] !== false;
+      appState.visibility.showCategoryScoresToStudent[catKey] = !cur;
+      saveState();
+      renderAll();
+    }
+
+    function toggleGradeColumnVisibility(colId) {
+      if (!appState.visibility.showGradeColumnsToStudent) {
+        appState.visibility.showGradeColumnsToStudent = {};
+      }
+      const cur = appState.visibility.showGradeColumnsToStudent[colId] !== false;
+      appState.visibility.showGradeColumnsToStudent[colId] = !cur;
+      saveState();
+      renderAll();
+    }
+
+    function exportScoresToExcel() {
+      const students = getSortedStudents('all');
+      const cols = appState.gradeColumns || [];
+      const assignments = appState.assignments || [];
+
+      const headers = [
+        'ห้อง/ชั้น',
+        'เลขที่',
+        'รหัสประจำตัว',
+        'ชื่อ-นามสกุล',
+        ...cols.map((c) => `${c.title} (เต็ม ${c.maxScore})`),
+        ...assignments.map((a) => `งาน: ${a.title} (เต็ม ${a.maxScore})`),
+        ...SCORE_CATEGORIES.map((cat) => `${cat.label} (เต็ม ${appState.categoryMaxScores?.[cat.key] ?? cat.defaultMax})`),
+        'คะแนนรวม',
+      ];
+
+      const rowsHtml = students
+        .map((stu) => {
+          const bd = computeStudentCategoryBreakdown(stu);
+          const cells = [
+            escapeHtml(getStudentClassLabel(stu)),
+            escapeHtml(stu.rollNumber || ''),
+            escapeHtml(stu.studentCode || ''),
+            escapeHtml(stu.fullName || stu.firstName || ''),
+            ...cols.map((c) => escapeHtml(appState.scores?.[stu.id]?.[c.id] ?? 0)),
+            ...assignments.map((a) => escapeHtml(a.submissions?.[stu.id]?.score ?? 0)),
+            ...SCORE_CATEGORIES.map((cat) => escapeHtml(bd.earnedByCat[cat.key] ?? 0)),
+            escapeHtml(bd.totalEarned),
+          ];
+          return `<tr>${cells.map((v) => `<td>${v}</td>`).join('')}</tr>`;
+        })
+        .join('');
+
+      const tableHtml = `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">
+        <head><meta charset="UTF-8" /></head>
+        <body>
+          <table border="1">
+            <thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join('')}</tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </body>
+        </html>
+      `;
+
+      const blob = new Blob([tableHtml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `คะแนนรวม_${appState.schoolSettings.subjectName || 'รายวิชา'}.xls`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('ส่งออกไฟล์ Excel (.xls) เรียบร้อยแล้ว', 'success');
+    }
+
+    function renderSettingsTab(panel) {
+      const s = appState.schoolSettings || {};
+      const maxScores = appState.categoryMaxScores || {};
+
+      panel.innerHTML = `
+        <div class="space-y-4">
+          <div class="bg-white rounded-3xl border border-purple-200 p-5 space-y-4">
+            <h3 class="text-base font-bold text-purple-950">ข้อมูลรายวิชาและสถานศึกษา</h3>
+            <div class="p-4 rounded-2xl bg-purple-50/60 border border-purple-100 flex flex-wrap items-center justify-between gap-4">
+              <div class="flex items-center gap-3">
+                <div class="w-16 h-16 rounded-2xl bg-white border border-purple-200 flex items-center justify-center overflow-hidden shrink-0">
+                  ${
+                    s.logoUrl
+                      ? `<img src="${escapeHtml(s.logoUrl)}" alt="โลโก้โรงเรียน" class="w-full h-full object-cover" />`
+                      : `<span class="text-xs font-bold text-purple-700">ไม่มีโลโก้</span>`
+                  }
+                </div>
+                <div class="space-y-1">
+                  <div class="text-xs font-bold text-purple-950">รูปโลโก้โรงเรียน / สถานศึกษา</div>
+                  <p class="text-[11px] text-slate-500">เลือกรูปโลโก้ ระบบจะย่อขนาดไฟล์อัตโนมัติให้เล็กแต่คมชัด</p>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onchange="handleSchoolLogoUpload(event)"
+                    class="block w-full text-xs text-slate-600 file:mr-2 file:py-1 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-purple-700 file:text-white hover:file:bg-purple-800 cursor-pointer"
+                  />
+                </div>
+              </div>
+              ${
+                s.logoUrl
+                  ? `<button type="button" onclick="removeSchoolLogo()" class="px-3 py-1.5 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-800 text-xs font-semibold cursor-pointer">ลบรูปโลโก้</button>`
+                  : ''
+              }
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-purple-900 mb-1">ชื่อโรงเรียน</label>
+                <input id="setSchoolName" type="text" value="${escapeHtml(s.schoolName || '')}" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-purple-900 mb-1">ชื่อรายวิชา</label>
+                <input id="setSubjectName" type="text" value="${escapeHtml(s.subjectName || '')}" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-purple-900 mb-1">ภาคเรียน / ปีการศึกษา</label>
+                <input id="setTermLabel" type="text" value="${escapeHtml(s.termLabel || '')}" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-purple-900 mb-1">ชื่อผู้ใช้ครูผู้สอน</label>
+                <input id="setTeacherUser" type="text" value="${escapeHtml(appState.teacherAuth?.username || 'krucen')}" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-purple-900 mb-1">รหัสผ่านครูผู้สอน</label>
+                <input id="setTeacherPass" type="text" value="${escapeHtml(appState.teacherAuth?.passcode || '2569')}" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+              </div>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-3xl border border-purple-200 p-5 space-y-4">
+            <h3 class="text-base font-bold text-purple-950">คะแนนเต็มของแต่ละหมวด</h3>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              ${SCORE_CATEGORIES.map(
+                (cat) => `
+                <div>
+                  <label class="block text-xs font-semibold text-purple-900 mb-1">${cat.label}</label>
+                  <input
+                    id="setMax_${cat.key}"
+                    type="number"
+                    min="1"
+                    max="100"
+                    value="${escapeHtml(maxScores[cat.key] ?? cat.defaultMax)}"
+                    class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm"
+                  />
+                </div>
+              `
+              ).join('')}
+            </div>
+            <div class="flex justify-end">
+              <button type="button" onclick="saveAllSettings()" class="px-5 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-sm font-semibold cursor-pointer">
+                บันทึกการตั้งค่าทั้งหมด
+              </button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function saveAllSettings() {
+      appState.schoolSettings.schoolName = (document.getElementById('setSchoolName')?.value || '').trim();
+      appState.schoolSettings.subjectName = (document.getElementById('setSubjectName')?.value || '').trim();
+      appState.schoolSettings.termLabel = (document.getElementById('setTermLabel')?.value || '').trim();
+      const newUser = (document.getElementById('setTeacherUser')?.value || '').trim();
+      const newPass = (document.getElementById('setTeacherPass')?.value || '').trim();
+      if (!appState.teacherAuth) appState.teacherAuth = {};
+      if (newUser) appState.teacherAuth.username = newUser;
+      if (newPass) appState.teacherAuth.passcode = newPass;
+
+      SCORE_CATEGORIES.forEach((cat) => {
+        const val = Math.max(1, Number(document.getElementById(`setMax_${cat.key}`)?.value || cat.defaultMax));
+        appState.categoryMaxScores[cat.key] = val;
+      });
+
+      saveState();
+      renderAll();
+      showToast('บันทึกการตั้งค่าเรียบร้อยแล้ว', 'success');
+    }
+
+    async function handleSchoolLogoUpload(event) {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      try {
+        const compressed = await compressImageFile(file, 360, 0.8);
+        if (!appState.schoolSettings) appState.schoolSettings = {};
+        appState.schoolSettings.logoUrl = compressed;
+        saveState();
+        renderAll();
+        showToast('อัปโหลดและย่อรูปโลโก้โรงเรียนเรียบร้อยแล้ว', 'success');
+      } catch (err) {
+        console.error('อัปโหลดรูปโลโก้ไม่สำเร็จ:', err);
+        showToast('ไม่สามารถอัปโหลดรูปโลโก้ได้', 'error');
+      }
+      event.target.value = '';
+    }
+
+    function removeSchoolLogo() {
+      if (!appState.schoolSettings) return;
+      appState.schoolSettings.logoUrl = '';
+      saveState();
+      renderAll();
+      showToast('ลบรูปโลโก้โรงเรียนเรียบร้อยแล้ว', 'info');
+    }
+
+    function renderStudentPortal(root) {
+      const stu = (appState.students || []).find((s) => s.id === activeStudentId);
+      if (!stu) {
+        currentView = 'login';
+        renderLoginScreen(root);
+        return;
+      }
+
+      const bd = computeStudentCategoryBreakdown(stu);
+      const vis = appState.visibility || {};
+      const myAssignments = (appState.assignments || []).filter((asg) => {
+        const isVisible = vis.showAssignmentsToStudent?.[asg.id] !== false;
+        const forThisClass = !asg.classId || asg.classId === 'all' || asg.classId === stu.classId;
+        return isVisible && forThisClass;
+      });
+
+      const myPendingAssignments = myAssignments.filter((asg) => !asg.submissions?.[stu.id]?.submitted);
+
+      root.innerHTML = `
+        <div class="space-y-4">
+          <div class="bg-white rounded-3xl border border-purple-200 p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-lg font-bold text-purple-950">${escapeHtml(stu.fullName || stu.firstName)}</h2>
+              <p class="text-xs text-slate-600">
+                ห้อง: <b>${escapeHtml(getStudentClassLabel(stu))}</b> • เลขที่: <b>${escapeHtml(stu.rollNumber || '-')}</b> • รหัสนักเรียน: <b>${escapeHtml(stu.studentCode || '-')}</b>
+              </p>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" onclick="openStudentChangePasswordModal('${escapeHtml(stu.id)}')" class="px-3.5 py-2 rounded-xl bg-purple-100 hover:bg-purple-200 text-purple-900 text-xs font-semibold cursor-pointer">
+                เปลี่ยนรหัสผ่าน
+              </button>
+              <button type="button" onclick="logoutToLogin()" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer">
+                ออกจากระบบ
+              </button>
+            </div>
+          </div>
+
+          ${
+            myPendingAssignments.length > 0
+              ? `
+            <div class="bg-rose-50 border-2 border-rose-300 rounded-3xl p-4 text-xs text-rose-950 space-y-1.5">
+              <div class="font-bold text-sm text-rose-700">แจ้งเตือนงานค้างของฉัน (${myPendingAssignments.length} รายการ)</div>
+              ${myPendingAssignments
+                .map(
+                  (a) =>
+                    `<div class="py-0.5 px-2.5 rounded-xl bg-white/80 border border-rose-200 font-medium">• ${escapeHtml(a.title)} ${
+                      a.description ? `<span class="text-slate-500 font-normal">— ${escapeHtml(a.description)}</span>` : ''
+                    }</div>`
+                )
+                .join('')}
+            </div>
+          `
+              : `
+            <div class="bg-emerald-50 border border-emerald-200 rounded-3xl p-3.5 text-xs text-emerald-800 font-semibold">
+              ยอดเยี่ยม! คุณส่งงานครบทุกรายการแล้ว ไม่มีงานค้างส่ง
+            </div>
+          `
+          }
+
+          <div class="bg-white rounded-3xl border border-purple-200 p-5 space-y-3">
+            <h3 class="text-base font-bold text-purple-950">สรุปคะแนนของฉัน</h3>
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              ${SCORE_CATEGORIES.map((cat) => {
+                const canSeeCat = vis.showCategoryScoresToStudent?.[cat.key] !== false;
+                return `
+                  <div class="p-3.5 rounded-2xl bg-purple-50/60 border border-purple-100">
+                    <div class="text-xs text-purple-900 font-medium">${cat.label}</div>
+                    <div class="text-lg font-bold text-purple-950 mt-1">
+                      ${canSeeCat ? `${escapeHtml(bd.earnedByCat[cat.key])} / ${escapeHtml(bd.maxByCat[cat.key])}` : 'ครูยังไม่เปิดดู'}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+
+              <div class="p-3.5 rounded-2xl bg-purple-900 text-white col-span-2 sm:col-span-1">
+                <div class="text-xs text-purple-200">คะแนนรวม</div>
+                <div class="text-xl font-bold mt-1">
+                  ${vis.showTotalScoreToStudent !== false ? `${escapeHtml(bd.totalEarned)} / ${escapeHtml(bd.totalMax)}` : 'ครูยังไม่เปิดดู'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="space-y-3">
+            <h3 class="text-base font-bold text-purple-950">รายการงานและการส่งงาน (แนบรูปได้สูงสุด 5 รูป)</h3>
+            ${
+              myAssignments
+                .map((asg) => {
+                  const sub = asg.submissions?.[stu.id] || {};
+                  const submitted = Boolean(sub.submitted);
+                  const photos = Array.isArray(sub.photos) ? sub.photos.slice(0, 5) : [];
+                  const canSeeScore = Boolean(asg.allowStudentViewScore);
+                  const isClosedForMyClass = isAssignmentClosedForClass(asg, stu.classId);
+
+                  return `
+                <div class="bg-white rounded-3xl border border-purple-200 p-5 space-y-4">
+                  <div class="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <h4 class="text-base font-bold text-purple-950">${escapeHtml(asg.title)}</h4>
+                      <p class="text-xs text-slate-600 mt-0.5">${escapeHtml(asg.description || '')}</p>
+                    </div>
+                    <div class="text-xs text-right space-y-1">
+                      <div>
+                        ${
+                          submitted
+                            ? '<span class="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-semibold">ส่งแล้ว</span>'
+                            : '<span class="px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 font-semibold">ค้างส่งงานนี้!</span>'
+                        }
+                      </div>
+                      <div>
+                        ${
+                          isClosedForMyClass
+                            ? '<span class="px-2.5 py-0.5 rounded-full bg-rose-600 text-white font-semibold">ครูปิดรับใบงานห้องนี้แล้ว</span>'
+                            : '<span class="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 font-medium">เปิดรับส่งงาน</span>'
+                        }
+                      </div>
+                      ${
+                        sub.submittedAt
+                          ? `<div class="text-[11px] text-slate-500 mt-1">ส่งเมื่อ: ${escapeHtml(formatThaiDateTime(sub.submittedAt))}</div>`
+                          : ''
+                      }
+                    </div>
+                  </div>
+
+                  ${
+                    Array.isArray(asg.samplePhotos) && asg.samplePhotos.length > 0
+                      ? `
+                    <div class="p-3.5 rounded-2xl bg-indigo-50/60 border border-indigo-200 space-y-2">
+                      <div class="text-xs font-bold text-indigo-950">รูปตัวอย่างงานจากครูผู้สอน (กดดูรูปขยายได้):</div>
+                      <div class="flex flex-wrap gap-2">
+                        ${asg.samplePhotos
+                          .map(
+                            (sp, idx) => `
+                          <button type="button" onclick="openSamplePhotoPreviewModal('${escapeHtml(asg.id)}', ${idx})" class="w-20 h-20 rounded-xl overflow-hidden border border-indigo-200 bg-white hover:ring-2 hover:ring-indigo-400 cursor-pointer shrink-0">
+                            <img src="${escapeHtml(sp)}" alt="ตัวอย่างงาน ${idx + 1}" class="w-full h-full object-cover" />
+                          </button>
+                        `
+                          )
+                          .join('')}
+                      </div>
+                    </div>
+                  `
+                      : ''
+                  }
+
+                  <div class="p-3.5 rounded-2xl bg-purple-50/40 border border-purple-100 space-y-3">
+                    ${
+                      isClosedForMyClass
+                        ? `
+                      <div class="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
+                        ใบงานนี้ถูกครูผู้สอนปิดรับการส่งสำหรับห้องของคุณแล้ว ไม่สามารถส่งหรือแก้ไขไฟล์ส่งเพิ่มได้ในขณะนี้
+                      </div>
+                      ${
+                        photos.length > 0
+                          ? `
+                        <div class="flex flex-wrap gap-2">
+                          ${photos
+                            .map(
+                              (p, idx) => `
+                            <div class="relative w-16 h-16 rounded-xl overflow-hidden border border-purple-200">
+                              <img src="${escapeHtml(p)}" alt="รูปที่ ${idx + 1}" class="w-full h-full object-cover" />
+                            </div>
+                          `
+                            )
+                            .join('')}
+                        </div>
+                      `
+                          : ''
+                      }
+                      ${sub.note ? `<div class="text-xs text-slate-600">หมายเหตุที่ส่งไว้: ${escapeHtml(sub.note)}</div>` : ''}
+                    `
+                        : `
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <label class="text-xs font-semibold text-purple-900">
+                        ถ่ายรูปหรือเลือกรูปงาน (สูงสุด 5 รูป — ระบบย่อไฟล์อัตโนมัติให้เล็กแต่คมชัด)
+                      </label>
+                      <span class="text-xs font-semibold text-purple-700">แนบแล้ว ${photos.length}/5 รูป</span>
+                    </div>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      onchange="handleStudentPhotosUpload(event, '${escapeHtml(asg.id)}', '${escapeHtml(stu.id)}')"
+                      class="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-purple-700 file:text-white hover:file:bg-purple-800 cursor-pointer"
+                    />
+                    ${
+                      photos.length > 0
+                        ? `
+                      <div class="flex flex-wrap gap-2">
+                        ${photos
+                          .map(
+                            (p, idx) => `
+                          <div class="relative w-16 h-16 rounded-xl overflow-hidden border border-purple-200">
+                            <img src="${escapeHtml(p)}" alt="รูปที่ ${idx + 1}" class="w-full h-full object-cover" />
+                            <button type="button" onclick="removeStudentPhoto('${escapeHtml(asg.id)}', '${escapeHtml(stu.id)}', ${idx})" class="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center cursor-pointer">✕</button>
+                          </div>
+                        `
+                          )
+                          .join('')}
+                      </div>
+                    `
+                        : ''
+                    }
+                    <div>
+                      <label class="block text-xs font-semibold text-purple-900 mb-1">หมายเหตุถึงครู</label>
+                      <input
+                        id="stuNote_${escapeHtml(asg.id)}"
+                        type="text"
+                        value="${escapeHtml(sub.note || '')}"
+                        placeholder="พิมพ์ข้อความเพิ่มเติม (ถ้ามี)"
+                        class="w-full px-3 py-2 rounded-xl border border-purple-200 text-xs sm:text-sm bg-white"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onclick="submitStudentAssignment('${escapeHtml(asg.id)}', '${escapeHtml(stu.id)}')"
+                      class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                    >
+                      ${submitted ? 'อัปเดตการส่งงาน' : 'ยืนยันส่งงาน'}
+                    </button>
+                    `
+                    }
+                  </div>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      onchange="handleStudentPhotosUpload(event, '${escapeHtml(asg.id)}', '${escapeHtml(stu.id)}')"
+                      class="block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-purple-700 file:text-white hover:file:bg-purple-800 cursor-pointer"
+                    />
+                    ${
+                      photos.length > 0
+                        ? `
+                      <div class="flex flex-wrap gap-2">
+                        ${photos
+                          .map(
+                            (p, idx) => `
+                          <div class="relative w-16 h-16 rounded-xl overflow-hidden border border-purple-200">
+                            <img src="${escapeHtml(p)}" alt="รูปที่ ${idx + 1}" class="w-full h-full object-cover" />
+                            <button type="button" onclick="removeStudentPhoto('${escapeHtml(asg.id)}', '${escapeHtml(stu.id)}', ${idx})" class="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center cursor-pointer">✕</button>
+                          </div>
+                        `
+                          )
+                          .join('')}
+                      </div>
+                    `
+                        : ''
+                    }
+                    <div>
+                      <label class="block text-xs font-semibold text-purple-900 mb-1">หมายเหตุถึงครู</label>
+                      <input
+                        id="stuNote_${escapeHtml(asg.id)}"
+                        type="text"
+                        value="${escapeHtml(sub.note || '')}"
+                        placeholder="พิมพ์ข้อความเพิ่มเติม (ถ้ามี)"
+                        class="w-full px-3 py-2 rounded-xl border border-purple-200 text-xs sm:text-sm bg-white"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onclick="submitStudentAssignment('${escapeHtml(asg.id)}', '${escapeHtml(stu.id)}')"
+                      class="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-semibold cursor-pointer"
+                    >
+                      ${submitted ? 'อัปเดตการส่งงาน' : 'ยืนยันส่งงาน'}
+                    </button>
+                  </div>
+
+                  <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <span class="font-semibold text-slate-800">สถานะการตรวจ:</span>
+                      ${
+                        sub.graded
+                          ? '<span class="ml-1 px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-semibold">ตรวจงานแล้ว</span>'
+                          : '<span class="ml-1 text-slate-500">รอครูตรวจ</span>'
+                      }
+                      ${
+                        sub.feedback
+                          ? `<div class="mt-1.5 text-slate-700"><b>ความคิดเห็นจากครู:</b> ${escapeHtml(sub.feedback)}</div>`
+                          : ''
+                      }
+                    </div>
+                    <div class="font-bold text-purple-950">
+                      คะแนนที่ได้: ${
+                        canSeeScore
+                          ? `${sub.score !== undefined && sub.score !== '' ? escapeHtml(sub.score) : '-'} / ${escapeHtml(asg.maxScore)}`
+                          : 'ครูยังไม่เปิดดูคะแนน'
+                      }
+                    </div>
+                  </div>
+                </div>
+              `;
+                })
+                .join('') ||
+              '<div class="bg-white rounded-3xl border border-purple-200 p-5 text-sm text-slate-400">ยังไม่มีงานที่มอบหมายสำหรับห้องของคุณ</div>'
+            }
+          </div>
+        </div>
+      `;
+    }
+
+    function compressImageFile(file, maxWidth = 1024, quality = 0.72) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            let w = img.width;
+            let h = img.height;
+            if (w > maxWidth) {
+              h = Math.round((h * maxWidth) / w);
+              w = maxWidth;
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          };
+          img.onerror = reject;
+          img.src = ev.target.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function handleStudentPhotosUpload(event, assignmentId, studentId) {
+      const files = Array.from(event.target.files || []);
+      if (files.length === 0) return;
+
+      const asg = (appState.assignments || []).find((a) => a.id === assignmentId);
+      const stu = (appState.students || []).find((s) => s.id === studentId);
+      if (!asg || !stu) return;
+      if (isAssignmentClosedForClass(asg, stu.classId)) {
+        showToast('ใบงานนี้ถูกครูผู้สอนปิดรับสำหรับห้องของคุณแล้ว', 'warning');
+        event.target.value = '';
+        return;
+      }
+      if (!asg.submissions) asg.submissions = {};
+      if (!asg.submissions[studentId]) {
+        asg.submissions[studentId] = { submitted: false, photos: [], note: '' };
+      }
+
+      const existing = Array.isArray(asg.submissions[studentId].photos)
+        ? asg.submissions[studentId].photos.slice()
+        : [];
+      const availableSlots = 5 - existing.length;
+      if (availableSlots <= 0) {
+        showToast('แนบรูปได้สูงสุด 5 รูปต่อใบงาน', 'warning');
+        event.target.value = '';
+        return;
+      }
+
+      const selected = files.slice(0, availableSlots);
+      if (files.length > availableSlots) {
+        showToast(`เลือกได้เพิ่มอีก ${availableSlots} รูป (จำกัดสูงสุด 5 รูป)`, 'info');
+      }
+
+      try {
+        for (const f of selected) {
+          const compressedDataUrl = await compressImageFile(f);
+          existing.push(compressedDataUrl);
+        }
+        asg.submissions[studentId].photos = existing.slice(0, 5);
+        saveState();
+        renderAll();
+        showToast('ย่อและแนบรูปภาพเรียบร้อยแล้ว', 'success');
+      } catch (err) {
+        console.error('เกิดข้อผิดพลาดในการย่อรูป:', err);
+        showToast('ไม่สามารถประมวลผลรูปภาพได้', 'error');
+      }
+      event.target.value = '';
+    }
+
+    function removeStudentPhoto(assignmentId, studentId, index) {
+      const asg = (appState.assignments || []).find((a) => a.id === assignmentId);
+      const photos = asg?.submissions?.[studentId]?.photos;
+      if (!Array.isArray(photos)) return;
+      photos.splice(index, 1);
+      saveState();
+      renderAll();
+    }
+
+    function submitStudentAssignment(assignmentId, studentId) {
+      const asg = (appState.assignments || []).find((a) => a.id === assignmentId);
+      const stu = (appState.students || []).find((s) => s.id === studentId);
+      if (!asg || !stu) return;
+      if (isAssignmentClosedForClass(asg, stu.classId)) {
+        showToast('ไม่สามารถส่งงานได้ เนื่องจากครูปิดรับใบงานสำหรับห้องของคุณแล้ว', 'warning');
+        return;
+      }
+      if (!asg.submissions) asg.submissions = {};
+      const prev = asg.submissions[studentId] || {};
+      const noteInput = document.getElementById(`stuNote_${assignmentId}`);
+
+      asg.submissions[studentId] = {
+        ...prev,
+        submitted: true,
+        submittedAt: new Date().toISOString(),
+        note: (noteInput?.value || '').trim(),
+        photos: Array.isArray(prev.photos) ? prev.photos.slice(0, 5) : [],
+      };
+
+      saveState();
+      renderAll();
+      showToast('ส่งงานเรียบร้อยแล้ว บันทึกวันเวลาเรียบร้อย', 'success');
+    }
+
+    function openStudentChangePasswordModal(studentId) {
+      const stu = (appState.students || []).find((s) => s.id === studentId);
+      if (!stu) return;
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-base font-bold text-purple-950">เปลี่ยนรหัสผ่านของฉัน</h3>
+            <button type="button" onclick="closeModal()" class="text-slate-400 hover:text-slate-700 text-xl font-bold cursor-pointer">✕</button>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-purple-900 mb-1">รหัสผ่านใหม่</label>
+            <input id="myNewPassInput" type="password" placeholder="กรอกรหัสผ่านใหม่" class="w-full px-3 py-2 rounded-xl border border-purple-200 text-sm" />
+          </div>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-semibold cursor-pointer">ยกเลิก</button>
+            <button type="button" onclick="saveMyStudentPassword('${escapeHtml(stu.id)}')" class="px-4 py-2 rounded-xl bg-purple-700 hover:bg-purple-800 text-white text-xs font-semibold cursor-pointer">บันทึกรหัสผ่าน</button>
+          </div>
+        </div>
+      `);
+    }
+
+    function saveMyStudentPassword(studentId) {
+      const val = (document.getElementById('myNewPassInput')?.value || '').trim();
+      if (!val) {
+        showToast('กรุณากรอกรหัสผ่านใหม่', 'warning');
+        return;
+      }
+      const stu = (appState.students || []).find((s) => s.id === studentId);
+      if (!stu) return;
+      stu.password = val;
+      saveState();
+      closeModal();
+      showToast('เปลี่ยนรหัสผ่านเรียบร้อยแล้ว', 'success');
+    }
+    window.addEventListener('DOMContentLoaded', () => {
+      appState = loadState();
+      saveState();
+      renderAll();
+    });
+  </script>
+</body>
+</html>
